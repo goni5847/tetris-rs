@@ -13,3 +13,10 @@ dependencies = ["numpy"]
 manifest-path = "crates/tetris-py/Cargo.toml"
 python-source = "python"
 module-name = "tetris._tetris"
+
+[dependency-groups]
+dev = ["maturin>=1.7,<2"]
+
+[tool.uv]
+# Rebuild the Rust extension when its sources change.
+cache-keys = [{ file = "pyproject.toml" }, { file = "Cargo.toml" }, { file = "crates/**/*.rs" }, { file = "crates/**/Cargo.toml" }]

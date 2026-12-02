@@ -1,16 +1,14 @@
-# Common commands. The Python side lives in .venv (make venv).
-VENV ?= .venv
-PY := $(VENV)/bin/python
+# Common commands. Python env and builds are handled by uv (`uv sync`); this just wraps the rest.
+.PHONY: sync develop test test-rust test-python play bench watch clean
 
-.PHONY: venv develop test test-rust test-python play bench watch clean
+# Create .venv and build/install the package (editable). Rebuilds when Rust sources change.
+sync:
+	uv sync
 
-venv:
-	python3 -m venv $(VENV)
-	$(VENV)/bin/pip install -q maturin numpy
-
-# Build the Rust extension and install the package in editable mode.
+# Fast release build of the extension into .venv (use after Rust edits when iterating).
 develop:
-	$(VENV)/bin/maturin develop --release
+	uv sync --no-install-project
+	uv run --no-sync maturin develop --release --uv
 
 test: test-rust test-python
 
@@ -18,7 +16,7 @@ test-rust:
 	cargo test
 
 test-python: develop
-	$(PY) tests/test_python.py
+	uv run --no-sync python tests/test_python.py
 
 # Terminal player.
 play:
@@ -27,11 +25,11 @@ play:
 # Steps per second: make bench N=1024
 N ?= 256
 bench: develop
-	$(PY) examples/bench.py $(N)
+	uv run --no-sync python examples/bench.py $(N)
 
 # Watch a random agent; pass AGENT=my_agent:act for yours.
 watch: develop
-	$(PY) -m tetris.watch $(if $(AGENT),--agent $(AGENT))
+	uv run --no-sync python -m tetris.watch $(if $(AGENT),--agent $(AGENT))
 
 clean:
 	cargo clean

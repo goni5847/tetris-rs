@@ -12,9 +12,9 @@ examples/        bench.py
 tests/           test_python.py
 ```
 
-- Setup: `make venv` (once), then `make develop` builds the Rust extension and installs the package in editable mode.
+- Setup: `uv sync` (once) builds the Rust extension and installs the package in editable mode.
 - Play it: `make play` (arrows or a/d move, s soft drop, x/up rotate cw, z rotate ccw, space hard drop, p pause, r restart, q quit). The `▒▒` outline is the ghost: where the piece will land.
-- Watch an agent: `.venv/bin/python -m tetris.watch --agent my_agent:act`, where `my_agent.py` has `act(obs) -> action`; try `--agent tetris.demo_agent:act`. Run it in a second terminal while training.
+- Watch an agent: `uv run python -m tetris.watch --agent my_agent:act`, where `my_agent.py` has `act(obs) -> action`; try `--agent tetris.demo_agent:act`. (or `make watch`). Run it in a second terminal while training.
 - Tests: `make test` (Rust tests and the Python smoke tests). Speed: `make bench N=256`.
 
 ## Python
