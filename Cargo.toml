@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = ["crates/tetris-core", "crates/tetris-tui", "crates/tetris-py"]
+# Plain `cargo build` / `cargo test` cover the game and the player. The Python module is built by maturin
+# (`make develop`) and tested with `cargo test -p tetris-py` if needed.
+default-members = ["crates/tetris-core", "crates/tetris-tui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+tetris-core = { path = "crates/tetris-core" }
+rayon = "1.12.0"
+crossterm = "0.28"
+pyo3 = "0.30.1"
+numpy = "0.30.0"
+
+[profile.release]
+opt-level = 3
+lto = true

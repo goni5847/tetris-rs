@@ -1,0 +1,15 @@
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "tetris"
+version = "0.1.0"
+description = "Fast deterministic Tetris (10x20) in Rust for training agents from Python"
+requires-python = ">=3.9"
+dependencies = ["numpy"]
+
+[tool.maturin]
+manifest-path = "crates/tetris-py/Cargo.toml"
+python-source = "python"
+module-name = "tetris._tetris"

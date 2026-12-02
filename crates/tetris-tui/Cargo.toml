@@ -1,0 +1,13 @@
+[package]
+name = "tetris-tui"
+version.workspace = true
+edition.workspace = true
+description = "Terminal player for tetris-core"
+
+[[bin]]
+name = "play"
+path = "src/main.rs"
+
+[dependencies]
+tetris-core.workspace = true
+crossterm.workspace = true

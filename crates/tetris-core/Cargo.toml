@@ -1,0 +1,8 @@
+[package]
+name = "tetris-core"
+version.workspace = true
+edition.workspace = true
+description = "Small deterministic Tetris core (10x20) for training agents: the game rules and a batch of games, no UI"
+
+[dependencies]
+rayon.workspace = true

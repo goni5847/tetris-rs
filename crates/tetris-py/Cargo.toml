@@ -1,0 +1,14 @@
+[package]
+name = "tetris-py"
+version.workspace = true
+edition.workspace = true
+description = "Python bindings for tetris-core (built with maturin as tetris._tetris)"
+
+[lib]
+name = "_tetris"
+crate-type = ["cdylib"]
+
+[dependencies]
+tetris-core.workspace = true
+pyo3.workspace = true
+numpy.workspace = true
