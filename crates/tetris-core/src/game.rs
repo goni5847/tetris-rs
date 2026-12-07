@@ -97,6 +97,9 @@ pub struct Game {
     bag: Bag,
     /// Fraction of a row accumulated towards the next gravity step (fixed point, `ONE` = a whole row).
     fall: u64,
+    /// The falling piece has already been lifted by a floor kick; it may not be lifted again, or alternating
+    /// rotations would hold it in the air forever.
+    lifted: bool,
     /// Frames per row at the start of the game.
     base_gravity: u32,
     /// Rows per frame now (fixed point), growing with every cleared line.
@@ -122,6 +125,7 @@ impl Game {
             next,
             bag,
             fall: 0,
+            lifted: false,
             base_gravity: gravity_frames.max(1),
             speed: speed_for(gravity_frames),
             score: 0,
@@ -158,8 +162,12 @@ impl Game {
         let p = self.cur;
         let rot = (p.rot + turn) & 3;
         for (dr, dc) in KICKS {
+            if dr < 0 && self.lifted {
+                continue;
+            }
             if !self.collides(p.kind, rot, p.row + dr, p.col + dc) {
                 self.cur = Falling { rot, row: p.row + dr, col: p.col + dc, ..p };
+                self.lifted |= dr < 0;
                 return;
             }
         }
@@ -206,6 +214,7 @@ impl Game {
         self.cur = spawn(kind);
         self.pieces += 1;
         self.fall = 0;
+        self.lifted = false;
         if all_hidden || self.collides(self.cur.kind, self.cur.rot, self.cur.row, self.cur.col) {
             self.done = true;
         }

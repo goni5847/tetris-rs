@@ -246,3 +246,17 @@ fn reset_starts_over() {
     assert!(!g.done && g.score == 0 && g.gravity_frames().round() == 7.0);
     assert!(g.board().iter().flatten().all(|&c| c == 0));
 }
+
+#[test]
+fn alternating_rotations_cannot_hold_a_piece_in_the_air() {
+    // Floor kicks lift the piece one row; without a limit, CW/CCW alternation undoes gravity forever.
+    for kind in 0..7 {
+        let mut g = game_with(kind);
+        let mut locked = false;
+        for f in 0..2000 {
+            let a = if f % 2 == 0 { Action::RotateCw } else { Action::RotateCcw };
+            locked |= g.step(a).locked;
+        }
+        assert!(locked, "piece kind {kind} never locked");
+    }
+}

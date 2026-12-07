@@ -15,7 +15,12 @@ python-source = "python"
 module-name = "tetris._tetris"
 
 [dependency-groups]
-dev = ["maturin>=1.7,<2"]
+dev = [
+    "jax>=0.4.30",
+    "keras>=3.10.0",
+    "matplotlib>=3.9.4",
+    "maturin>=1.7,<2",
+]
 
 [tool.uv]
 # Rebuild the Rust extension when its sources change.

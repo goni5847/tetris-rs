@@ -3,3 +3,8 @@ target/
 __pycache__/
 *.so
 *.egg-info/
+examples/dqn.keras
+examples/training_log.csv
+examples/training.png
+examples/training.html
+examples/training_log_boards.jsonl

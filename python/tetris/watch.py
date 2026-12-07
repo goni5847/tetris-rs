@@ -22,10 +22,10 @@ COLORS = [51, 226, 129, 46, 196, 21, 208]  # I O T S Z J L, 256-colour codes
 
 def frame(obs, score, lines, episode, best, frames):
     grid = np.where(obs["piece"] > 0, obs["piece"], obs["board"])
-    lines = []
+    rows = []
     for r in range(tetris.HEIGHT):
         row = "".join(f"\x1b[38;5;{COLORS[v - 1]}m██\x1b[0m" if v else " ." for v in grid[r])
-        lines.append(f"  │{row}│")
+        rows.append(f"  │{row}│")
     side = {
         1: f"   Next: {tetris.PIECE_NAMES[obs['next']]}",
         3: f"   Episode {episode}",
@@ -35,7 +35,7 @@ def frame(obs, score, lines, episode, best, frames):
         7: f"   Speed   {1 / obs['speed']:.1f} frames/row",
         8: f"   Frame   {frames}",
     }
-    out = [line + side.get(i, "") + "\x1b[K" for i, line in enumerate(lines)]
+    out = [line + side.get(i, "") + "\x1b[K" for i, line in enumerate(rows)]
     out.append("  └" + "──" * tetris.WIDTH + "┘")
     return "\x1b[H" + "\n".join(out) + "\n"
 

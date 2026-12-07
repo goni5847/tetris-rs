@@ -29,7 +29,7 @@ bench: develop
 
 # Watch a random agent; pass AGENT=my_agent:act for yours.
 watch: develop
-	uv run --no-sync python -m tetris.watch $(if $(AGENT),--agent $(AGENT))
+	uv run --no-sync python -m tetris.watch $(if $(AGENT),--agent $(AGENT)) $(if $(FPS),--fps $(FPS))
 
 clean:
 	cargo clean
