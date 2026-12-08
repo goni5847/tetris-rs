@@ -306,6 +306,11 @@ impl Game {
         self.stamp(out, 0);
     }
 
+    /// Write the ghost (where a hard drop would land the piece) into `out`, a zeroed buffer of `H * W` bytes.
+    pub fn write_ghost(&self, out: &mut [u8]) {
+        self.stamp(out, self.drop_distance());
+    }
+
     /// The falling piece on the visible board: its cells hold kind + 1, everything else 0.
     pub fn piece_mask(&self) -> [[u8; W]; H] {
         let mut out = [[0; W]; H];

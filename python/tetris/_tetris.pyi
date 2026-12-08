@@ -21,6 +21,7 @@ HARD_DROP: Final[int]
 class VecObservation(TypedDict):
     board: NDArray[np.uint8]  # (n, 20, 10) locked cells, 0 empty, 1..7 = piece kind + 1
     piece: NDArray[np.uint8]  # (n, 20, 10) falling piece
+    ghost: NDArray[np.uint8]  # (n, 20, 10) where the falling piece lands if hard-dropped now
     current: NDArray[np.uint8]  # (n,) kind of the falling piece
     next: NDArray[np.uint8]  # (n,) kind of the next piece
     speed: NDArray[np.float32]  # (n,) rows fallen per frame
@@ -37,6 +38,7 @@ class VecInfo(TypedDict):
 class Observation(TypedDict):
     board: NDArray[np.uint8]  # (20, 10)
     piece: NDArray[np.uint8]  # (20, 10)
+    ghost: NDArray[np.uint8]  # (20, 10) where the falling piece lands if hard-dropped now
     current: int
     next: int
     speed: float

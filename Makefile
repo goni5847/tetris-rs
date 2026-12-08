@@ -1,44 +1,57 @@
-# Common commands. Python env and builds are handled by uv (`uv sync`); this just wraps the rest.
-.PHONY: sync develop test test-rust test-python play bench watch train plot clean
+# Every command in this project. Run `make` (or `make help`) to see them. Python env and Rust builds are handled by uv.
+.DEFAULT_GOAL := help
+.PHONY: help sync develop test test-rust test-python play bench watch train eval runs plot clean
 
-# Create .venv and build/install the package (editable). Rebuilds when Rust sources change.
-sync:
+help:  ## show this list
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-12s %s\n", $$1, $$2}'
+	@echo
+	@echo "Options: NAME=label STEPS=n ARGS=\"--flag value\" (train) | RUN=<folder> (eval, plot, watch) | AGENT=module:function, FPS=n (watch) | N=n (bench)"
+
+# ---- setup and tests -------------------------------------------------------------------------------------------------
+sync:  ## first-time setup: create .venv, build the Rust game, install the package
 	uv sync
 
-# Fast release build of the extension into .venv (use after Rust edits when iterating).
-develop:
+develop:  ## rebuild the Rust game after editing Rust code (fast release build)
 	uv sync --no-install-project
 	uv run --no-sync maturin develop --release --uv
 
-test: test-rust test-python
+test: test-rust test-python  ## run all tests (Rust game, Python bindings, training code)
 
-test-rust:
+test-rust:  ## run the Rust tests only
 	cargo test
 
-test-python: develop
+test-python: develop  ## run the Python tests only
 	uv run --no-sync python tests/test_python.py
+	uv run --no-sync python tests/test_training.py
 
-# Terminal player.
-play:
+# ---- play and watch --------------------------------------------------------------------------------------------------
+play:  ## play Tetris yourself in the terminal
 	cargo run --release --bin play
 
-# Steps per second: make bench N=1024
+# tetris.watch cannot pass arguments to the agent, so RUN reaches training.agent through the TETRIS_RUN environment variable.
+watch: develop  ## watch an agent play (random by default; AGENT=training.agent:act RUN=<folder> for a trained model)
+	$(if $(RUN),TETRIS_RUN=$(RUN)) uv run --no-sync python -m tetris.watch $(if $(AGENT),--agent $(AGENT)) $(if $(FPS),--fps $(FPS))
+
 N ?= 256
-bench: develop
+bench: develop  ## measure how many game steps per second the environment runs (N = number of games)
 	uv run --no-sync python examples/bench.py $(N)
 
-# Watch a random agent; pass AGENT=my_agent:act for yours.
-watch: develop
-	uv run --no-sync python -m tetris.watch $(if $(AGENT),--agent $(AGENT)) $(if $(FPS),--fps $(FPS))
+# ---- training --------------------------------------------------------------------------------------------------------
+# Each run gets its own folder runs/<timestamp>[-NAME]/ and runs/latest points at it. Every setting is a flag:
+#   make train NAME=ghost STEPS=500000 ARGS="--gamma 0.995 --time 0.02"      (all flags: python -m training.train --help)
+train: develop  ## train an agent; saves model, log and settings in a new runs/ folder
+	uv run --no-sync --with keras --with jax python -m training.train $(if $(NAME),--name $(NAME)) $(if $(STEPS),--steps $(STEPS)) $(ARGS)
 
-# Train the Keras DQN agent (saves examples/dqn.keras and examples/training_log.csv).
-train: develop
-	uv run --no-sync --with keras --with jax python examples/keras_dqn.py
+EVAL_STEPS ?= 3000
+eval:  ## test a trained model by playing it greedily; result is saved in the run's evals.jsonl (RUN=<folder>, default latest)
+	uv run --no-sync --with keras --with jax python -m training.evaluate $(RUN) --steps $(EVAL_STEPS)
 
-# Live training plot: keeps examples/training.png fresh; open examples/training.html in a browser.
-plot:
-	uv run --no-sync python examples/plot_training.py --follow
+runs:  ## list all training runs with their key settings and last test result
+	uv run --no-sync python -m training.runs
 
-clean:
+plot:  ## live training charts for a run: open runs/<run>/training.html in a browser (RUN=<folder>, default latest)
+	uv run --no-sync python -m training.plot $(RUN) --follow
+
+clean:  ## delete build output (Rust target/ and the compiled module)
 	cargo clean
 	rm -rf python/tetris/*.so python/tetris/__pycache__ python/tetris.egg-info

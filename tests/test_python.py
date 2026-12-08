@@ -3,6 +3,18 @@ import numpy as np
 import tetris
 
 
+def test_ghost_plane_is_where_a_hard_drop_lands():
+    env = tetris.VecTetris(8, seed=3)
+    obs = env.reset()
+    assert obs["ghost"].shape == obs["piece"].shape and obs["ghost"].dtype == np.uint8
+    assert ((obs["ghost"] > 0).sum(axis=(1, 2)) == 4).all(), "ghost has the same 4 cells as the piece"
+    assert not ((obs["ghost"] > 0) & (obs["board"] > 0)).any(), "ghost never overlaps locked cells"
+    ghost = obs["ghost"] > 0
+    obs, info = env.step(np.full(8, tetris.HARD_DROP, dtype=np.int64))
+    assert info["locked"].all() and not info["lines"].any()
+    assert ((obs["board"] > 0) & ghost).sum() == ghost.sum(), "after a hard drop the board holds the ghost cells"
+
+
 def test_shapes_and_dtypes():
     env = tetris.VecTetris(8, seed=1)
     obs = env.reset()

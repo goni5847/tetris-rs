@@ -3,6 +3,7 @@
 //! Observations are dicts of numpy arrays (single game: plain numbers for the scalars):
 //!   board   (n, 20, 10) uint8   locked cells, 0 = empty, 1..7 = piece kind + 1 (I O T S Z J L)
 //!   piece   (n, 20, 10) uint8   the falling piece, same numbering, 0 elsewhere
+//!   ghost   (n, 20, 10) uint8   where the falling piece lands if hard-dropped now (what a player sees as the outline), same numbering
 //!   current (n,) uint8          kind 0..6 of the falling piece
 //!   next    (n,) uint8          kind 0..6 of the next piece
 //!   speed   (n,) float32        rows fallen per frame, from about 0.03 up to 1.0
@@ -25,10 +26,13 @@ fn observation<'py>(py: Python<'py>, slots: &[Slot], single: bool) -> PyResult<B
     let n = slots.len();
     let mut board: Vec<u8> = Vec::with_capacity(n * CELLS);
     let mut piece = vec![0u8; n * CELLS];
+    let mut ghost = vec![0u8; n * CELLS];
     let (planes, _) = piece.as_chunks_mut::<CELLS>();
-    for (s, plane) in slots.iter().zip(planes) {
+    let (ghost_planes, _) = ghost.as_chunks_mut::<CELLS>();
+    for ((s, plane), ghost_plane) in slots.iter().zip(planes).zip(ghost_planes) {
         board.extend_from_slice(s.game.board_rows().as_flattened());
         s.game.write_piece(plane);
+        s.game.write_ghost(ghost_plane);
     }
     let current: Vec<u8> = slots.iter().map(|s| s.game.current()).collect();
     let next: Vec<u8> = slots.iter().map(|s| s.game.next()).collect();
@@ -38,12 +42,14 @@ fn observation<'py>(py: Python<'py>, slots: &[Slot], single: bool) -> PyResult<B
     if single {
         d.set_item("board", PyArray1::from_vec(py, board).reshape([H, W])?)?;
         d.set_item("piece", PyArray1::from_vec(py, piece).reshape([H, W])?)?;
+        d.set_item("ghost", PyArray1::from_vec(py, ghost).reshape([H, W])?)?;
         d.set_item("current", current[0])?;
         d.set_item("next", next[0])?;
         d.set_item("speed", speed[0])?;
     } else {
         d.set_item("board", PyArray1::from_vec(py, board).reshape([n, H, W])?)?;
         d.set_item("piece", PyArray1::from_vec(py, piece).reshape([n, H, W])?)?;
+        d.set_item("ghost", PyArray1::from_vec(py, ghost).reshape([n, H, W])?)?;
         d.set_item("current", PyArray1::from_vec(py, current))?;
         d.set_item("next", PyArray1::from_vec(py, next))?;
         d.set_item("speed", PyArray1::from_vec(py, speed))?;

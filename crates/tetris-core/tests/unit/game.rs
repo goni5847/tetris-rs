@@ -59,6 +59,15 @@ fn ghost_is_where_a_hard_drop_lands() {
 }
 
 #[test]
+fn write_ghost_matches_ghost_mask() {
+    let mut g = game_with(T);
+    g.step(Action::Right);
+    let mut buf = vec![0u8; H * W];
+    g.write_ghost(&mut buf);
+    assert_eq!(buf.as_slice(), g.ghost_mask().as_flattened());
+}
+
+#[test]
 fn walls_stop_movement() {
     let mut g = game_with(O);
     for _ in 0..20 {

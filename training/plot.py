@@ -1,11 +1,10 @@
-"""Plot examples/training_log.csv written by keras_dqn.py.
+"""Plot a run's training_log.csv written by training/train.py (default: the latest run under runs/).
 
-    uv run --no-sync python examples/plot_training.py --follow   # live: keeps examples/training.png up to date;
-                                                                 # open examples/training.html in a browser (reloads itself)
-    uv run --no-sync python examples/plot_training.py --save out.png   # one-off image
+    python -m training.plot [run] --follow   # live: keeps <run>/training.png up to date;
+                                       # open <run>/training.html in a browser (reloads itself)
+    python -m training.plot [run] --save out.png   # one-off image
 """
 import argparse
-import json
 import os
 import time
 
@@ -17,13 +16,13 @@ import matplotlib.ticker
 from matplotlib.colors import ListedColormap
 import numpy as np
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-TERMS = ["lines", "piece", "drop", "holes", "height", "bumpy", "death"]
-ACTIONS = ["noop", "left", "right", "rot_cw", "rot_ccw", "soft", "hard"]
+from . import runs
+from .features import ACTION_NAMES as ACTIONS
+
 
 BG, PANEL, GRID, TEXT, MUTED = "#ffffff", "#ffffff", "#e4e7ec", "#1d2430", "#667085"
 # One colour per series, readable on white; the same colour means the same thing in every chart.
-COLORS = ["#2f7de1", "#f08c1a", "#1f9d63", "#e5484d", "#7c5cd6", "#c79a0b", "#6b7686"]
+COLORS = ["#2f7de1", "#f08c1a", "#1f9d63", "#e5484d", "#7c5cd6", "#c79a0b", "#6b7686", "#0f8b8d", "#b0488f", "#8a5a2b"]
 
 plt.rcParams.update({
     "figure.facecolor": BG, "axes.facecolor": PANEL, "savefig.facecolor": BG,
@@ -71,14 +70,6 @@ def entropy(d):
     return -(p * np.log(np.where(p > 0, p, 1))).sum(axis=1) / np.log(len(ACTIONS))
 
 
-def load_boards(csv_path):
-    path = csv_path.replace(".csv", "_boards.jsonl")
-    if not os.path.exists(path):
-        return []
-    with open(path) as f:
-        return [json.loads(l) for l in f if l.strip()]
-
-
 def legend(ax, **kw):
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.16), ncol=kw.pop("ncol", 4), fontsize=8.5,
               labelcolor=MUTED, handlelength=1.2, columnspacing=1.2, **kw)
@@ -90,7 +81,8 @@ def draw(fig, d, boards=()):
     ax_ = lambda r, c: fig.add_subplot(gs[r, c])
     x = d["step"]
     last = {k: v[-1] for k, v in d.items()}
-    total = sum(d["r_" + k] for k in TERMS)
+    terms = [k[2:] for k in d if k.startswith("r_")]  # reward terms of this run, from its own log header
+    total = sum(d["r_" + k] for k in terms)
     have = lambda *keys: all(k in d for k in keys)
 
     fig.suptitle(
@@ -114,7 +106,7 @@ def draw(fig, d, boards=()):
 
     ax = ax_(0, 2)
     ax.set_title("Reward per 1000 steps, by term")
-    for k, c in zip(TERMS, COLORS):
+    for k, c in zip(terms, COLORS):
         ax.plot(x, smooth(d["r_" + k]), color=c, label=k, lw=1.8)
     ax.axhline(0, color=MUTED, lw=1)
     ax.set_yscale("symlog", linthresh=5)  # linear near 0 so small terms stay visible, log for the big early spike
@@ -196,20 +188,22 @@ def draw(fig, d, boards=()):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--csv", default=os.path.join(HERE, "training_log.csv"))
-    ap.add_argument("--follow", action="store_true", help="keep examples/training.png up to date while training runs")
+    ap.add_argument("run", nargs="?", help="run folder name or path under runs/ (default: latest)")
+    ap.add_argument("--follow", action="store_true", help="keep training.png in the run folder up to date while training runs")
     ap.add_argument("--save", help="write one PNG and exit")
     args = ap.parse_args()
+    run_dir = runs.resolve(args.run)
+    log, boards = runs.path(run_dir, runs.LOG), runs.path(run_dir, runs.BOARDS)
+    png, html = runs.path(run_dir, "training.png"), runs.path(run_dir, "training.html")
     fig = plt.figure(figsize=(16, 12))
 
     if not args.follow:
-        draw(fig, load(args.csv), load_boards(args.csv))
-        out = args.save or os.path.join(HERE, "training.png")
+        draw(fig, load(log), runs.read_jsonl(boards))
+        out = args.save or png
         fig.savefig(out, dpi=110)
         print("wrote", out)
         return
 
-    png, html = os.path.join(HERE, "training.png"), os.path.join(HERE, "training.html")
     with open(html, "w") as f:
         f.write('<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="5"><title>Training</title>'
                 f'<body style="margin:0;background:{BG};display:flex;justify-content:center">'
@@ -218,13 +212,13 @@ def main():
     seen = None
     try:
         while True:
-            if os.path.exists(args.csv) and os.path.getsize(args.csv) > 0:
-                stamp = os.stat(args.csv).st_mtime_ns
+            if os.path.exists(log) and os.path.getsize(log) > 0:
+                stamp = os.stat(log).st_mtime_ns
                 if stamp != seen:  # redraw only when training wrote a new row
                     seen = stamp
-                    d = load(args.csv)
+                    d = load(log)
                     if len(d["step"]):
-                        draw(fig, d, load_boards(args.csv))
+                        draw(fig, d, runs.read_jsonl(boards))
                         fig.savefig(png + ".tmp.png", dpi=100)
                         os.replace(png + ".tmp.png", png)  # atomic: the browser never sees a half-written image
             time.sleep(5)

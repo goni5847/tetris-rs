@@ -1,23 +1,34 @@
 # tetris-rs
 
-A small deterministic Tetris (10 wide, 20 high) in Rust, for training agents from Python.
+A fast Tetris game (10 wide, 20 high) written in Rust, plus a Python program that teaches an AI agent to play it by trial and error.
+
+## Quick start
 
 ```
-crates/
-  tetris-core/   the game: rules (game.rs), pieces (piece.rs), seeded 7-bag (rng.rs), a batch of games (vec.rs). No UI.
-  tetris-tui/    the terminal player (binary `play`)
-  tetris-py/     PyO3 bindings, built by maturin as the native module tetris._tetris
-python/tetris/   the Python package: __init__.py, type stubs, watch.py (viewer), demo_agent.py
-examples/        bench.py
-tests/           test_python.py
+make sync                             # once: set up Python and build the Rust game
+make play                             # play it yourself in the terminal (arrows move, space drops, q quits)
+make train NAME=first                 # train an agent; results go to runs/<time>-first/
+make plot                             # in a second terminal: live charts, open the training.html it prints
+make eval                             # test the trained agent
+make watch AGENT=training.agent:act   # watch it play
 ```
 
-- Setup: `uv sync` (once) builds the Rust extension and installs the package in editable mode.
-- Play it: `make play` (arrows or a/d move, s soft drop, x/up rotate cw, z rotate ccw, space hard drop, p pause, r restart, q quit). The `▒▒` outline is the ghost: where the piece will land.
-- Watch an agent: `uv run python -m tetris.watch --agent my_agent:act`, where `my_agent.py` has `act(obs) -> action`; try `--agent tetris.demo_agent:act`. (or `make watch`). Run it in a second terminal while training.
-- Tests: `make test` (Rust tests and the Python smoke tests). Speed: `make bench N=256`.
+`make` on its own lists every command. `make test` runs all tests.
 
-## Python
+## What is where
+
+```
+training/        the learning: an agent that tries moves, gets rewards and improves   (Python)  -> training/README.md
+python/tetris/   the `tetris` Python package: control many games at once              (Python)
+crates/          the game itself: rules, pieces, scoring, terminal player             (Rust)
+runs/            results of every training run (git-ignored)
+tests/           checks for the game and for the rewards
+examples/        bench.py: how many game steps per second the game runs
+```
+
+Each layer only uses the one below it, so you can also write your own agent on top of the game (next section).
+
+## Using the game from Python
 
 ```python
 import numpy as np, tetris
@@ -31,7 +42,7 @@ while True:
 
 Actions (per frame, like a human's keys): 0 noop, 1 left, 2 right, 3 rotate cw, 4 rotate ccw, 5 soft drop, 6 hard drop.
 
-`obs`: `board` (n,20,10) locked cells 0..7, `piece` (n,20,10) falling piece, `current` and `next` piece kind 0..6 (I O T S Z J L),
+`obs`: `board` (n,20,10) locked cells 0..7, `piece` (n,20,10) falling piece, `ghost` (n,20,10) where it would land if hard-dropped (the outline a player sees), `current` and `next` piece kind 0..6 (I O T S Z J L),
 `speed` rows per frame. `info`: `lines`, `score_delta`, `locked`, `done`, `episode_score`, `episode_lines`, `episode_pieces`.
 Finished games restart by themselves: `done` marks the frame the old game ended, `obs` already shows the new one.
 `tetris.Tetris(seed)` is one game with plain numbers instead of arrays, plus `.render()`.

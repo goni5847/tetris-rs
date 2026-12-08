@@ -1,0 +1,95 @@
+"""Tests for the reward and feature code in training/ (numpy only, no keras). Run: python tests/test_training.py"""
+import os
+import sys
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import tetris  # noqa: E402
+from training.config import Config  # noqa: E402
+from training.features import H, W, INPUT_DIM, encode, surface  # noqa: E402
+from training.rewards import TERMS, ghost_potential, reward_terms, shaping_reward, surface_terms  # noqa: E402
+
+
+def board(*cells):
+    b = np.zeros((1, H, W), bool)
+    for r, c in cells:
+        b[0, r, c] = True
+    return b
+
+
+def test_encode_includes_the_ghost():
+    obs = tetris.VecTetris(4, seed=1).reset()
+    x = encode(obs)
+    assert x.shape == (4, INPUT_DIM)
+    ghost_plane = x[:, 2 * H * W:3 * H * W]
+    assert np.array_equal(ghost_plane, (obs["ghost"] > 0).reshape(4, -1).astype(np.float32))
+
+
+def test_surface_counts_holes_pits_bumpiness():
+    # columns 3 and 5 one high, column 4 empty between them: an open pit of depth 1, no buried hole
+    holes, height, bumpy, pits = surface(board((H - 1, 3), (H - 1, 5)))[0]
+    assert (holes, height, bumpy, pits) == (0, 2, 4, 1)
+    # a roof over that gap turns it into a buried hole and removes the pit
+    holes, height, bumpy, pits = surface(board((H - 1, 3), (H - 1, 5), (H - 2, 3), (H - 2, 4), (H - 2, 5)))[0]
+    assert (holes, pits) == (1, 0)
+
+
+def test_ghost_filling_a_pit_scores_higher_than_roofing_it():
+    cfg = Config()
+    gap = np.zeros((1, H, W), np.uint8)
+    gap[0, H - 1, [3, 5]] = 1  # columns 3 and 5 one high, column 4 an open pit
+    fill = np.zeros_like(gap)
+    fill[0, H - 1, 4] = 1  # drops into the pit
+    roof = np.zeros_like(gap)
+    roof[0, H - 2, 3:6] = 1  # spans the pit and buries a hole
+    good = ghost_potential({"board": gap, "ghost": fill}, cfg)[0]
+    bad = ghost_potential({"board": gap, "ghost": roof}, cfg)[0]
+    assert good > 0 > bad
+
+
+def test_roofing_a_pit_is_never_a_net_gain_at_lock_time():
+    cfg = Config()
+    prev = np.zeros((1, H, W), np.uint8)
+    prev[0, H - 1, [3, 5]] = 1
+    new = prev.copy()
+    new[0, H - 2, 3:6] = 1  # roof over the pit
+    t = surface_terms(surface(new > 0) - surface(prev > 0), np.array([True]), cfg)
+    assert t["holes"][0] < 0 and t["pits"][0] <= 0 and t["clean"][0] == 0
+    assert t["holes"][0] + t["pits"][0] + t["tower"][0] < 0
+
+
+def test_shaping_cannot_be_farmed():
+    """Potential-based: going from state A to B and back to A nets about 0 (exactly 0 when gamma = 1)."""
+    cfg = Config(gamma=1.0)
+    env = tetris.VecTetris(4, seed=5)
+    a = env.reset()
+    info = {"done": np.zeros(4, bool)}
+    b, _ = env.step(np.full(4, tetris.LEFT, np.uint8))
+    phi_a = ghost_potential(a, cfg)
+    f1, phi_b = shaping_reward(phi_a, b, info, cfg)
+    a2, _ = env.step(np.full(4, tetris.RIGHT, np.uint8))
+    f2, phi_a2 = shaping_reward(phi_b, a2, info, cfg)
+    assert np.allclose(f1 + f2, phi_a2 - phi_a, atol=1e-5)
+    assert np.allclose(phi_a2, phi_a, atol=1e-5), "same position gives the same potential"
+    assert np.allclose(f1 + f2, 0, atol=1e-5)
+
+
+def test_reward_terms_cover_every_term():
+    cfg = Config()
+    env = tetris.VecTetris(4, seed=2)
+    obs = env.reset()
+    phi, surf = ghost_potential(obs, cfg), surface(obs["board"] > 0)
+    prev = obs["board"]
+    obs, info = env.step(np.full(4, tetris.HARD_DROP, np.uint8))
+    terms, _, _ = reward_terms(prev, obs, info, cfg, phi, surf)
+    assert list(terms) == TERMS
+    assert all(v.shape == (4,) for v in terms.values())
+    assert np.allclose(terms["time"], -cfg.time)
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("ok", name)
