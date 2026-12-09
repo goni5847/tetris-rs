@@ -4,8 +4,11 @@
         config.json            reward constants, hyper-parameters, git commit, final training stats
         training_log.csv       one row per logging window (training/plot.py reads this)
         training_log_boards.jsonl
-        model.keras
+        model.keras            the model at the last step of training
+        best.keras             the model that scored best in the greedy tests during training: the one eval/watch use
         evals.jsonl            one line per evaluate.py call on this model (the "tests")
+        greedy_eval.jsonl      greedy (no random actions) test of the live model every `eval_every` steps of training
+        checkpoints/           the model at those same steps, so any point of training can be tested later
 
     python -m training.runs        # list runs with their key numbers
 """
@@ -16,6 +19,7 @@ import time
 
 # file names inside a run folder: the one place that knows the layout
 CONFIG, MODEL, LOG, BOARDS, EVALS = "config.json", "model.keras", "training_log.csv", "training_log_boards.jsonl", "evals.jsonl"
+GREEDY, CHECKPOINTS, BEST = "greedy_eval.jsonl", "checkpoints", "best.keras"
 
 ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "runs")  # <repo>/runs
 
@@ -56,6 +60,14 @@ def path(run_dir, name):
     return os.path.join(run_dir, name)
 
 
+def model_file(run_dir, which="best"):
+    """Which saved network to use: 'best' (greedy-test winner; older runs have none, so their final model), 'final', or a file path."""
+    if which in (None, "best"):
+        best = path(run_dir, BEST)
+        return best if os.path.exists(best) else path(run_dir, MODEL)
+    return path(run_dir, MODEL) if which == "final" else which
+
+
 def read_json(path):
     with open(path) as f:
         return json.load(f)
@@ -76,7 +88,8 @@ def read_jsonl(file):
 
 
 def last_eval(run_dir):
-    records = read_jsonl(path(run_dir, EVALS))
+    """The newest purely greedy eval (eps 0; older records have no eps field), so `make runs` never shows a noisy one."""
+    records = [r for r in read_jsonl(path(run_dir, EVALS)) if not r.get("eps")]
     return records[-1] if records else None
 
 

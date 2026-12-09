@@ -27,7 +27,8 @@ import tetris
 from . import config
 from . import runs
 from .features import ACTION_NAMES, INPUT_DIM, encode, surface
-from .model import build_model
+from .evaluate import evaluate
+from .model import build_model, load
 from .rewards import TERMS, ghost_potential, reward_terms
 
 
@@ -42,6 +43,28 @@ def append_row(path, row):
         if f.tell() == 0:
             f.write(",".join(row) + "\n")
         f.write(",".join(f"{v:.4f}" if isinstance(v, float) else str(v) for v in row.values()) + "\n")
+
+
+GREEDY_KEYS = ("lines", "frames", "lines_per_game", "pieces_per_game", "score_mean", "frames_per_piece_median", "games_ended")
+SELECT_SEED = 777  # boards of the greedy tests; differs from `make eval`'s seed 123, so the model picked here is not tuned to that test
+
+
+def greedy_check(model, cfg):
+    """Play the live model greedily (no random actions) on a separate set of boards: the honest measure of how good it is.
+
+    The training log is collected while exploring and while the weights keep changing, so it can look better than the
+    model you get at the end; this is the same test `make eval` runs, so the two always agree."""
+    r = evaluate(model, cfg.eval_steps, seed=SELECT_SEED)
+    return {k: r[k] for k in GREEDY_KEYS}
+
+
+def keep_best(model, g, step, best, run_dir):
+    """Keep the model with the most lines cleared in its greedy test as best.keras (lines per frame, so it needs no finished games)."""
+    if g["lines"] > best.get("lines", -1):
+        best.clear()
+        best.update(step=step, **g)
+        model.save(runs.path(run_dir, runs.BEST))
+        print(f"  new best model: step {step}, {g['lines']} lines in {g['frames']} frames", flush=True)
 
 
 def train(cfg):
@@ -74,6 +97,7 @@ def train(cfg):
     window, win_actions, win_stats, learn = new_window()
     last_death = None  # (board with piece, score) of the most recent game over in this window
     row = None  # last logged window, saved into config.json at the end
+    best = {}  # greedy test of the best model so far (saved as best.keras)
 
     for t in range(cfg.steps):
         # 1. Choose an action for every board. `eps` is the chance of a random action: high at first (explore), low later.
@@ -130,6 +154,14 @@ def train(cfg):
         # 6. Housekeeping: refresh the target network now and then, and write a log row every `log_every` iterations.
         if t % cfg.target_every == 0:
             target.set_weights(model.get_weights())
+        if cfg.eval_every and t and t % cfg.eval_every == 0:
+            g = greedy_check(model, cfg)
+            os.makedirs(runs.path(run_dir, runs.CHECKPOINTS), exist_ok=True)
+            model.save(runs.path(run_dir, f"{runs.CHECKPOINTS}/step_{t:08d}.keras"))
+            with open(runs.path(run_dir, runs.GREEDY), "a") as f:
+                f.write(json.dumps({"step": t, "eps": eps, **g}) + "\n")
+            print(f"\n  GREEDY TEST at step {t}: " + "  ".join(f"{k} {v}" for k, v in g.items()), flush=True)
+            keep_best(model, g, t, best, run_dir)
         if t % cfg.log_every == 0 and t:
             row = log(t, eps, window, win_actions, win_stats, scores, game_lines, surf, learn)
             append_row(log_path, row)
@@ -140,7 +172,12 @@ def train(cfg):
             window, win_actions, win_stats, learn = new_window()
 
     model.save(model_path)
-    meta.update(finished=time.strftime("%Y-%m-%d %H:%M:%S"), final=row)
+    # The model in memory, and the file we just wrote, must play the same: record both next to the training stats.
+    in_memory, from_disk = greedy_check(model, cfg), greedy_check(load(run_dir, "final"), cfg)
+    keep_best(model, in_memory, cfg.steps, best, run_dir)  # the last model competes too; best.keras always exists
+    print("final greedy test, model in memory:", in_memory, "\nfinal greedy test, model.keras reloaded:", from_disk, flush=True)
+    print("best model (best.keras):", best, flush=True)
+    meta.update(finished=time.strftime("%Y-%m-%d %H:%M:%S"), final=row, final_greedy={"in_memory": in_memory, "reloaded": from_disk}, best=best)
     runs.write_json(runs.path(run_dir, runs.CONFIG), meta)
     print("saved", model_path)
     return run_dir

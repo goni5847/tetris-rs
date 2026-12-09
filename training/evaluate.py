@@ -1,6 +1,9 @@
 """Play a trained model greedily (epsilon 0, like `make watch`) and record how it does. This is the model's test.
 
-    python -m training.evaluate [run] [--steps 3000] [--seed 123]
+    python -m training.evaluate [run] [--steps 3000] [--seed 123] [--eps 0.0] [--model best|final|file.keras]
+
+`--eps` is the chance of a random action instead of the best one (default 0 = purely greedy). Training logs are collected
+at eps 0.01, so `--eps 0.01` shows how much of a model's training-log result depends on those random actions.
 
 `run` is a folder name under runs/ or a path; default is the latest run. Each call appends one line to the run's evals.jsonl,
 so the numbers stay with the model that produced them. The fixed seed makes runs comparable with each other.
@@ -18,8 +21,9 @@ from .features import ACTION_NAMES, encode
 from .model import load
 
 
-def evaluate(model, steps, seed, envs=64):
+def evaluate(model, steps, seed, envs=64, eps=0.0):
     env = tetris.VecTetris(envs, seed=seed)
+    rng = np.random.default_rng(seed)  # separate from the game's own randomness, so eps=0 gives the same games as before
     obs = env.reset()
     acts = np.zeros(tetris.NUM_ACTIONS)
     since = np.zeros(envs, int)
@@ -28,6 +32,8 @@ def evaluate(model, steps, seed, envs=64):
     game_scores = []
     for _ in range(steps):
         a = np.argmax(np.asarray(model(encode(obs), training=False)), axis=1)
+        if eps > 0:
+            a = np.where(rng.random(envs) < eps, rng.integers(0, tetris.NUM_ACTIONS, envs), a)
         obs, info = env.step(a.astype(np.uint8))
         acts += np.bincount(a, minlength=tetris.NUM_ACTIONS)
         since += 1
@@ -42,7 +48,7 @@ def evaluate(model, steps, seed, envs=64):
     games = max(deaths, 1)
     r = lambda x: round(float(x), 2)
     return {
-        "steps": steps, "envs": envs, "seed": seed, "pieces_locked": locks, "games_ended": deaths, "lines": lines,
+        "steps": steps, "envs": envs, "frames": steps * envs, "seed": seed, "eps": eps, "pieces_locked": locks, "games_ended": deaths, "lines": lines,
         "lines_per_game": r(lines / games) if deaths else None, "pieces_per_game": r(locks / games) if deaths else None,  # None: no game ended, too few steps
         "score_mean": r(np.mean(game_scores)) if game_scores else None,
         "frames_per_piece_mean": r(gaps.mean()), "frames_per_piece_median": r(np.median(gaps)),
@@ -56,9 +62,11 @@ def main():
     ap.add_argument("run", nargs="?", help="run folder name or path (default: latest)")
     ap.add_argument("--steps", type=int, default=3000)
     ap.add_argument("--seed", type=int, default=123)
+    ap.add_argument("--eps", type=float, default=0.0, help="chance of a random action [default: %(default)s]")
+    ap.add_argument("--model", default="best", help="best (default), final, or the path of a .keras file such as a checkpoint")
     args = ap.parse_args()
     run_dir = runs.resolve(args.run)
-    result = evaluate(load(run_dir), args.steps, args.seed)
+    result = {"model": args.model, **evaluate(load(run_dir, args.model), args.steps, args.seed, eps=args.eps)}
     result["when"] = time.strftime("%Y-%m-%d %H:%M:%S")
     with open(runs.path(run_dir, runs.EVALS), "a") as f:
         f.write(json.dumps(result) + "\n")

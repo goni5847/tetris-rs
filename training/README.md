@@ -51,7 +51,15 @@ model.keras        the trained network
 training_log.csv   one row of statistics per 2000 iterations (what the charts show)
 config.json        every setting used, plus the git commit, so a result can always be reproduced
 evals.jsonl        one line per `make eval` of this model
+best.keras         the model with the best greedy test during training: what `make eval` and `make watch` use
+greedy_eval.jsonl  the live model tested without random actions every --eval-every steps (the plot's red dots)
+checkpoints/       the model at each of those steps: test any with `make eval ARGS="--model runs/<run>/checkpoints/step_00100000.keras"`
 ```
+
+**Which model is "the model"?** Not the last one: a DQN agent's skill swings from checkpoint to checkpoint, and the training log
+(exploring, weights moving) looks better than any single snapshot. So training tests the live model greedily every `--eval-every`
+steps and keeps the one with the most lines cleared as `best.keras`. Trust the greedy tests (the red dots in the plot), not the training log.
+`make eval ARGS="--model final"` tests the last model instead.
 
 **Reading `make eval`:** `frames_per_piece_*` is how long a piece takes from appearing to landing. A healthy agent is well under
 100; if it is hundreds, the agent is stalling (waiting for gravity). `lines_per_game` and `pieces_per_game` show how well it plays.

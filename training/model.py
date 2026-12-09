@@ -14,6 +14,6 @@ def build_model():
     ])
 
 
-def load(run_dir):
-    """The saved model of a run folder (already resolved, see runs.resolve)."""
-    return keras.saving.load_model(runs.path(run_dir, runs.MODEL))
+def load(run_dir, which="best"):
+    """The saved model of a run folder (already resolved, see runs.resolve): the best one by default, `which="final"` for the last."""
+    return keras.saving.load_model(runs.model_file(run_dir, which))

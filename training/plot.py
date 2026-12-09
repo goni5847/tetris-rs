@@ -75,9 +75,24 @@ def legend(ax, **kw):
               labelcolor=MUTED, handlelength=1.2, columnspacing=1.2, **kw)
 
 
-def draw(fig, d, boards=()):
+def greedy_series(records, cfg):
+    """Greedy-test records -> (steps, lines per 1000 frames, score_mean) as arrays. Records from runs made before
+    the test stored `lines` / `frames` get them rebuilt from lines per game x games ended and the configured test length."""
+    xs, rate, score = [], [], []
+    for r in records:
+        frames = r.get("frames") or cfg.get("eval_steps", 3000) * cfg.get("n_envs", 64)
+        lines = r["lines"] if "lines" in r else (r.get("lines_per_game") or 0) * r.get("games_ended", 0)
+        xs.append(r["step"])
+        rate.append(1000 * lines / frames)
+        score.append(np.nan if r.get("score_mean") is None else r["score_mean"])
+    return np.array(xs, float), np.array(rate, float), np.array(score, float)
+
+
+def draw(fig, d, boards=(), greedy=(), cfg=None):
+    """`greedy`: records of greedy_eval.jsonl (the live model tested without random actions); `cfg`: the run's config.json."""
+    cfg = cfg or {}
     fig.clear()
-    gs = fig.add_gridspec(4, 3, left=0.05, right=0.985, top=0.93, bottom=0.07, wspace=0.22, hspace=0.9)
+    gs = fig.add_gridspec(5, 3, left=0.05, right=0.985, top=0.94, bottom=0.05, wspace=0.22, hspace=0.95)
     ax_ = lambda r, c: fig.add_subplot(gs[r, c])
     x = d["step"]
     last = {k: v[-1] for k, v in d.items()}
@@ -160,11 +175,37 @@ def draw(fig, d, boards=()):
         ax.legend(loc="upper right", fontsize=8.5, labelcolor=MUTED, handlelength=1.2)
     ax.set_xlabel("training step")
 
+    # The real learning curve: the live model tested greedily (no random actions) next to what the training log says.
+    log_rate = d["lines_cleared"] / ((x[1] - x[0]) * cfg.get("n_envs", 64) / 1000) if len(x) > 1 else d["lines_cleared"] * 0
+    gx, g_rate, g_score = greedy_series(greedy, cfg)
+    best = cfg.get("best") or {}
+
+    ax = ax_(3, 1)
+    ax.set_title("Lines per 1000 frames: log vs greedy test")
+    line(ax, x, log_rate, COLORS[2], "training log (exploring, weights moving)")
+    if len(gx):
+        ax.plot(gx, g_rate, color=COLORS[3], marker="o", ms=5, lw=1.6, label="greedy test of the model")
+        if best.get("step") in gx:
+            i = int(np.flatnonzero(gx == best["step"])[0])
+            ax.plot(gx[i], g_rate[i], marker="*", ms=16, color=COLORS[5], ls="", label=f"best model (step {int(gx[i]):,})")
+    ax.set_ylim(bottom=0)
+    ax.legend(loc="upper left", fontsize=8, labelcolor=MUTED, handlelength=1.2)
+    ax.set_xlabel("training step")
+
+    ax = ax_(3, 2)
+    ax.set_title("Score per finished game: log vs greedy test")
+    line(ax, x, d["score_mean"], COLORS[2], "training log (last 100 games)")
+    if len(gx):
+        ax.plot(gx, g_score, color=COLORS[3], marker="o", ms=5, lw=1.6, label="greedy test of the model")
+    ax.set_ylim(bottom=0)
+    ax.legend(loc="upper left", fontsize=8, labelcolor=MUTED, handlelength=1.2)
+    ax.set_xlabel("training step")
+
     # Board snapshots: the last board before a game over, spread evenly over the run (oldest left).
-    cells = gs[3, 1:].subgridspec(1, 6, wspace=0.12)
-    if len(boards) > 6:
-        boards = [boards[i] for i in np.linspace(0, len(boards) - 1, 6).round().astype(int)]
-    for j in range(6):
+    cells = gs[4, :].subgridspec(1, 12, wspace=0.12)
+    if len(boards) > 12:
+        boards = [boards[i] for i in np.linspace(0, len(boards) - 1, 12).round().astype(int)]
+    for j in range(12):
         ax = fig.add_subplot(cells[j])
         ax.grid(False)
         ax.set_xticks([])
@@ -195,10 +236,12 @@ def main():
     run_dir = runs.resolve(args.run)
     log, boards = runs.path(run_dir, runs.LOG), runs.path(run_dir, runs.BOARDS)
     png, html = runs.path(run_dir, "training.png"), runs.path(run_dir, "training.html")
-    fig = plt.figure(figsize=(16, 12))
+    fig = plt.figure(figsize=(16, 15))
+    greedy_file = runs.path(run_dir, runs.GREEDY)
+    config = lambda: runs.read_json(runs.path(run_dir, runs.CONFIG)) if os.path.exists(runs.path(run_dir, runs.CONFIG)) else {}
 
     if not args.follow:
-        draw(fig, load(log), runs.read_jsonl(boards))
+        draw(fig, load(log), runs.read_jsonl(boards), runs.read_jsonl(greedy_file), config())
         out = args.save or png
         fig.savefig(out, dpi=110)
         print("wrote", out)
@@ -213,12 +256,12 @@ def main():
     try:
         while True:
             if os.path.exists(log) and os.path.getsize(log) > 0:
-                stamp = os.stat(log).st_mtime_ns
+                stamp = (os.stat(log).st_mtime_ns, os.path.getsize(greedy_file) if os.path.exists(greedy_file) else 0)
                 if stamp != seen:  # redraw only when training wrote a new row
                     seen = stamp
                     d = load(log)
                     if len(d["step"]):
-                        draw(fig, d, runs.read_jsonl(boards))
+                        draw(fig, d, runs.read_jsonl(boards), runs.read_jsonl(greedy_file), config())
                         fig.savefig(png + ".tmp.png", dpi=100)
                         os.replace(png + ".tmp.png", png)  # atomic: the browser never sees a half-written image
             time.sleep(5)

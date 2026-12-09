@@ -28,6 +28,8 @@ class Config:
     learn_start: int = setting(5_000, "memories to collect before learning begins")
     target_every: int = setting(500, "iterations between refreshes of the slowly updated target network")
     log_every: int = setting(2_000, "iterations between rows of the training log")
+    eval_every: int = setting(50_000, "iterations between greedy tests of the live model (each also saves a checkpoint, and the best-scoring one becomes best.keras); 0 = only at the end")
+    eval_steps: int = setting(6_000, "frames each of those greedy tests plays (64 boards, no random actions); more frames = a fairer choice of the best model")
     double_dqn: bool = setting(True, "use Double DQN: less over-optimistic value estimates")
     eps_min: float = setting(0.01, "lowest chance of a random action; it falls from 1 to this over the first part of training")
     eps_decay: float = setting(0.5, "fraction of training over which the random-action chance falls from 1 to eps_min")

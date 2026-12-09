@@ -5,7 +5,7 @@
 help:  ## show this list
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-12s %s\n", $$1, $$2}'
 	@echo
-	@echo "Options: NAME=label STEPS=n ARGS=\"--flag value\" (train) | RUN=<folder> (eval, plot, watch) | AGENT=module:function, FPS=n (watch) | N=n (bench)"
+	@echo "Options: NAME=label STEPS=n ARGS=\"--flag value\" (train) | RUN=<folder> (eval, plot, watch) | AGENT=module:function, FPS=n, MODEL=best|final|file.keras (watch) | N=n (bench)"
 
 # ---- setup and tests -------------------------------------------------------------------------------------------------
 sync:  ## first-time setup: create .venv, build the Rust game, install the package
@@ -23,6 +23,7 @@ test-rust:  ## run the Rust tests only
 test-python: develop  ## run the Python tests only
 	uv run --no-sync python tests/test_python.py
 	uv run --no-sync python tests/test_training.py
+	uv run --no-sync --with keras --with jax python tests/test_training_loop.py
 
 # ---- play and watch --------------------------------------------------------------------------------------------------
 play:  ## play Tetris yourself in the terminal
@@ -30,7 +31,7 @@ play:  ## play Tetris yourself in the terminal
 
 # tetris.watch cannot pass arguments to the agent, so RUN reaches training.agent through the TETRIS_RUN environment variable.
 watch: develop  ## watch an agent play (random by default; AGENT=training.agent:act RUN=<folder> for a trained model)
-	$(if $(RUN),TETRIS_RUN=$(RUN)) uv run --no-sync python -m tetris.watch $(if $(AGENT),--agent $(AGENT)) $(if $(FPS),--fps $(FPS))
+	$(if $(RUN),TETRIS_RUN=$(RUN)) $(if $(MODEL),TETRIS_MODEL=$(MODEL)) uv run --no-sync python -m tetris.watch $(if $(AGENT),--agent $(AGENT)) $(if $(FPS),--fps $(FPS))
 
 N ?= 256
 bench: develop  ## measure how many game steps per second the environment runs (N = number of games)
@@ -43,8 +44,8 @@ train: develop  ## train an agent; saves model, log and settings in a new runs/ 
 	uv run --no-sync --with keras --with jax python -m training.train $(if $(NAME),--name $(NAME)) $(if $(STEPS),--steps $(STEPS)) $(ARGS)
 
 EVAL_STEPS ?= 3000
-eval:  ## test a trained model by playing it greedily; result is saved in the run's evals.jsonl (RUN=<folder>, default latest)
-	uv run --no-sync --with keras --with jax python -m training.evaluate $(RUN) --steps $(EVAL_STEPS)
+eval:  ## test a trained model by playing it greedily; saved in the run's evals.jsonl (RUN=<folder>, default latest; best model, ARGS="--model final --eps 0.01 --seed 5")
+	uv run --no-sync --with keras --with jax python -m training.evaluate $(RUN) --steps $(EVAL_STEPS) $(ARGS)
 
 runs:  ## list all training runs with their key settings and last test result
 	uv run --no-sync python -m training.runs
