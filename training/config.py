@@ -22,7 +22,7 @@ class Config:
     n_envs: int = setting(64, "how many games are played at the same time")
     # ---- how the network learns
     gamma: float = setting(0.99, "how much future reward counts, 0..1 (higher = farther-sighted but less stable)")
-    lr: float = setting(1e-3, "learning rate: how big each correction to the network is")
+    lr: float = setting(3e-4, "learning rate: how big each correction to the network is (1e-3 made the model swing a lot between checkpoints; see training/EXPERIMENTS.md)")
     batch: int = setting(256, "memories studied per learning step")
     buffer_size: int = setting(200_000, "how many memories are kept (the oldest are overwritten)")
     learn_start: int = setting(5_000, "memories to collect before learning begins")

@@ -88,31 +88,36 @@ def read_jsonl(file):
 
 
 def last_eval(run_dir):
-    """The newest purely greedy eval (eps 0; older records have no eps field), so `make runs` never shows a noisy one."""
-    records = [r for r in read_jsonl(path(run_dir, EVALS)) if not r.get("eps")]
+    """The newest purely greedy `make eval` of the best model (eps 0, not a checkpoint or the final model; older records lack these fields)."""
+    records = [r for r in read_jsonl(path(run_dir, EVALS)) if not r.get("eps") and r.get("model", "best") == "best"]
     return records[-1] if records else None
 
 
 def list_runs():
+    """One line per run: its main settings, the best model's greedy test from training, and the last `make eval` of it."""
     if not os.path.isdir(ROOT):
         print("no runs yet: `make train`")
         return
     latest = os.path.realpath(os.path.join(ROOT, "latest"))
     names = sorted(d for d in os.listdir(ROOT) if os.path.isdir(os.path.join(ROOT, d)) and d != "latest")
-    print(f"{'run':36} {'steps':>8} {'gamma':>6} {'time':>5} {'hole':>5} {'shape':>5} | {'eval lines/game':>15} {'frames/piece':>12} {'pieces/game':>11}")
+    print(f"{'run':36} {'steps':>8} {'lr':>7} {'tgt':>5} {'death':>5} {'holes':>5} | {'best at':>8} {'lines/1k fr':>11} {'lines/game':>10} {'pieces/game':>11} | {'eval lines/game':>15}")
     for n in names:
         p = os.path.join(ROOT, n)
         try:
             c = read_json(path(p, CONFIG))
         except FileNotFoundError:
             c = {}
+        b = c.get("best") or {}
         e = last_eval(p) or {}
         mark = "*" if os.path.realpath(p) == latest else " "
-        ev = {k: "-" if e.get(k) is None else e[k] for k in ("lines_per_game", "frames_per_piece_mean", "pieces_per_game")}
-        print(f"{mark}{n:35} {c.get('steps', '?'):>8} {c.get('gamma', '?'):>6} {c.get('time', '?'):>5} "
-              f"{c.get('holes', '?'):>5} {c.get('shaping', '?'):>5} | "
-              f"{ev['lines_per_game']:>15} {ev['frames_per_piece_mean']:>12} {ev['pieces_per_game']:>11}")
-    print("* = latest")
+        rate = f"{1000 * b['lines'] / b['frames']:.2f}" if b.get("frames") else "-"
+        shown = lambda v: "-" if v is None else v  # None: no game finished during that test
+        best = {"at": f"{b['step'] // 1000}k" if b.get("step") else "-", "rate": rate, "lpg": shown(b.get("lines_per_game")),
+                "ppg": shown(b.get("pieces_per_game")), "ev": shown(e.get("lines_per_game"))}
+        print(f"{mark}{n:35} {c.get('steps', '?'):>8} {c.get('lr', '?'):>7} {c.get('target_every', '?'):>5} {c.get('death', '?'):>5} {c.get('holes', '?'):>5} | "
+              f"{best['at']:>8} {best['rate']:>11} {best['lpg']:>10} {best['ppg']:>11} | {best['ev']:>15}")
+    print("* = latest.  best = greedy test during training of the model kept as best.keras (seed 777); '-' = run made before that existed.")
+    print("Full tables for the paper: make report")
 
 
 if __name__ == "__main__":

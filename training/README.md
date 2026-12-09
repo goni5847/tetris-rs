@@ -38,10 +38,11 @@ All sizes are settings you can change (below). Each term is logged separately, s
 | I want to... | Run |
 |---|---|
 | train | `make train NAME=myrun STEPS=500000` |
-| change a setting | `make train ARGS="--gamma 0.995 --time 0.02"` (all settings: `python -m training.train --help`) |
+| change a setting | `make train ARGS="--gamma 0.995 --time 0.02"` (all settings: `python -m training.train --help`; the learning rate now defaults to 3e-4, see `EXPERIMENTS.md`) |
 | watch training live | `make plot` (second terminal), open the `training.html` it prints |
 | test a model | `make eval` (latest run) or `make eval RUN=<folder>` |
 | compare runs | `make runs` |
+| results table for the paper | `make report` (add `ARGS="--retest --csv results.csv"` to re-test on fresh seeds and write a CSV) |
 | watch a model play | `make watch AGENT=training.agent:act RUN=<folder>` |
 
 Every training run gets its own folder, `runs/<time>[-name]/`, and `runs/latest` points at the newest:

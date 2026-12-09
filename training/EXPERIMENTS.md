@@ -118,6 +118,40 @@ Fill in the **Result** of each run after `make eval RUN=<folder>`.
 - **Run 2 reinterpreted:** its poor eval (0.29 lines per game) is probably the same effect, a bad final snapshot, not
   proof that `--death 30` or longer exploration is worse. Its checkpoints were not saved, so this cannot be checked.
 
+## Runs 4-6: stability tests, one change each, 300k steps, commit 9c0d3d3 (clean), same seed 0 and same settings as run 3 `check` otherwise
+
+Greedy comparison on fresh seeds 1, 2, 3 (5000 steps each, 64 boards, no random actions; the models were picked on seed 777, so this is not the selection test):
+
+| run | change vs `check` | model | games | lines / 1000 frames | lines per game | pieces per game | score | median frames per piece |
+|---|---|---|---|---|---|---|---|---|
+| `lr3e4` | `--lr 0.0003` | best (275k) | 677 | **1.46** | 2.06 | 42.4 | 180 | 4.7 |
+| `lr3e4` | | final (300k) | 700 | **1.52** | 2.09 | 40.3 | 183 | 5.0 |
+| `tgt2000` | `--target-every 2000` | best (225k) | 351 | 0.74 | 2.01 | 45.5 | 149 | 6.7 |
+| `tgt2000` | | final | 217 | 0.28 | 1.23 | 35.3 | 77 | 60.3 |
+| `death30` | `--death 30` | best (200k) | 312 | 0.49 | 1.50 | 42.8 | 114 | 9.3 |
+| `death30` | | final | 235 | 0.30 | 1.24 | 44.9 | 80 | 30.3 |
+
+For reference, run 3 `check` (lr 1e-3, target 500, death 1): its best checkpoint (175k) gave 1.4-1.7 lines per game and its final model 0.29.
+
+- **Learning rate 3e-4 fixed the instability.** Its greedy curve (lines per 1000 frames at 25k..275k) rises almost steadily:
+  0.01, 0.01, 0.04, 0.07, 0.45, 0.66, 0.66, 1.01, 1.26, 1.11, 1.44, and the final model (1.52) is as good as the best. The run's
+  last model can be used directly.
+- **`--target-every 2000` and `--death 30` did not fix it.** Their curves still swing (tgt2000 0.34-0.83, death30 0.12-0.67), and
+  the final model is far worse than the best one (0.28 vs 0.74, 0.30 vs 0.49).
+- **The training log cannot tell the runs apart.** Last 20 windows: score mean 206 / 205 / 210 and pieces per game 38.5 / 38.6 / 39.6 for
+  lr3e4 / tgt2000 / death30. The greedy test separates them clearly (final model score 183 / 77 / 80).
+  So the log is not a way to compare runs.
+- **The gap between log and greedy is much smaller for `lr3e4`** (lines per 1000 frames: log 2.45, greedy 1.5; score 206 vs 183) than for the others
+  (log ~1.5 vs final greedy ~0.3). It is not zero.
+- **Death penalty:** in this setup `--death 30` alone did not help (best 0.49 vs 1.46 for lr3e4, and it stays unstable). Run 2's
+  combination (death 30 + longer exploration) is not separated from this; it saved no checkpoints.
+- **Caveats:** one seed per configuration; 300k steps only; the runs differ from `check` by one setting but `check` itself ran
+  on an earlier, uncommitted version of the code (the training dynamics are the same). Differences between the unstable runs
+  (tgt2000 vs death30) are within what checkpoint-to-checkpoint noise allows, so only the lr3e4 result is clear.
+
+**Default changed after runs 4-6:** `--lr` now defaults to 3e-4 (it was 1e-3). Runs 1-3 and the `tgt2000` / `death30` runs used 1e-3;
+`python -m training.report` lists `lr=0.001` under "changes" for them because it compares against today's defaults.
+
 ## Ideas for later runs (one change per run, so the effect can be attributed)
 
 - **More learning updates per environment step.** The current loop does 1 gradient step per iteration, and one

@@ -123,11 +123,40 @@ def test_plot_draws_with_and_without_greedy_tests():
     plt.close(fig)
 
 
+def test_report_row_and_the_retest_cache():
+    import argparse
+    from training import report
+    run_dir, cfg = tiny_run()
+    plain = report.row(run_dir, argparse.Namespace(retest=False))
+    assert plain["run"] == os.path.basename(run_dir) and plain["best lines/1k fr"] is not None and plain["final lines/1k fr"] is not None
+    args = argparse.Namespace(retest=True, seeds=[1, 2], steps=40)
+    first = report.row(run_dir, args)
+    cached = runs.read_json(runs.path(run_dir, "retest.json"))
+    assert set(cached) == {"best|1,2|40", "final|1,2|40"}
+    assert report.row(run_dir, args) == first  # second call reads the cache and gives the same table row
+    assert first["final lines/1k fr"] == 1000 * cached["final|1,2|40"]["lines"] / cached["final|1,2|40"]["frames"]
+
+
+def test_runs_listing_shows_the_best_models_test():
+    import contextlib
+    import io
+    run_dir, _ = tiny_run()
+    best = runs.read_json(runs.path(run_dir, runs.CONFIG))["best"]
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        runs.list_runs()
+    text = out.getvalue()
+    assert os.path.basename(run_dir) in text and f"{best['step'] // 1000}k" in text
+
+
 def test_last_eval_ignores_noisy_evals():
     d = tempfile.mkdtemp()
     with open(runs.path(d, runs.EVALS), "w") as f:
         for rec in ({"lines_per_game": 1.0}, {"lines_per_game": 1.5, "eps": 0.0}, {"lines_per_game": 0.2, "eps": 0.3}):
             f.write(json.dumps(rec) + "\n")
+    assert runs.last_eval(d)["lines_per_game"] == 1.5
+    with open(runs.path(d, runs.EVALS), "a") as f:  # a test of a checkpoint or of the final model is not "the model's" eval either
+        f.write(json.dumps({"lines_per_game": 9.9, "eps": 0.0, "model": "final"}) + "\n")
     assert runs.last_eval(d)["lines_per_game"] == 1.5
 
 

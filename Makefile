@@ -1,6 +1,6 @@
 # Every command in this project. Run `make` (or `make help`) to see them. Python env and Rust builds are handled by uv.
 .DEFAULT_GOAL := help
-.PHONY: help sync develop test test-rust test-python play bench watch train eval runs plot clean
+.PHONY: help sync develop test test-rust test-python play bench watch train eval runs report plot clean
 
 help:  ## show this list
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-12s %s\n", $$1, $$2}'
@@ -47,8 +47,11 @@ EVAL_STEPS ?= 3000
 eval:  ## test a trained model by playing it greedily; saved in the run's evals.jsonl (RUN=<folder>, default latest; best model, ARGS="--model final --eps 0.01 --seed 5")
 	uv run --no-sync --with keras --with jax python -m training.evaluate $(RUN) --steps $(EVAL_STEPS) $(ARGS)
 
-runs:  ## list all training runs with their key settings and last test result
+runs:  ## list all training runs: main settings, best model's greedy test, last eval
 	uv run --no-sync python -m training.runs
+
+report:  ## results table of all runs for the paper, as markdown (ARGS="--retest --csv results.csv": re-test best/final on fresh seeds, write CSV)
+	uv run --no-sync --with keras --with jax python -m training.report $(ARGS)
 
 plot:  ## live training charts for a run: open runs/<run>/training.html in a browser (RUN=<folder>, default latest)
 	uv run --no-sync python -m training.plot $(RUN) --follow
