@@ -35,11 +35,13 @@ def test_training_writes_everything_and_the_saved_model_is_the_trained_one():
     checkpoints = sorted(os.listdir(runs.path(run_dir, runs.CHECKPOINTS)))
     assert checkpoints == ["step_00000150.keras"], checkpoints  # eval_every=150 inside 300 steps (step 0 and 300 are not tests)
     greedy = runs.read_jsonl(runs.path(run_dir, runs.GREEDY))
-    assert [g["step"] for g in greedy] == [150] and set(GREEDY_KEYS) <= set(greedy[0])
+    assert [g["step"] for g in greedy] == [150, 300]  # the final test closes the curve
+    assert set(GREEDY_KEYS) <= set(greedy[0])
 
     # The model in memory at the end and the file saved from it play identically (same boards, same seed).
     final = runs.read_json(runs.path(run_dir, runs.CONFIG))["final_greedy"]
     assert final["in_memory"] == final["reloaded"], final
+    assert "end_boards" not in final  # boards live in greedy_eval.jsonl, not config.json
 
 
 def test_evaluate_and_training_use_the_same_test():
@@ -47,7 +49,7 @@ def test_evaluate_and_training_use_the_same_test():
     run_dir, cfg = tiny_run()
     recorded = runs.read_json(runs.path(run_dir, runs.CONFIG))["final_greedy"]["reloaded"]
     result = evaluate(load(run_dir, "final"), cfg.eval_steps, SELECT_SEED)
-    assert {k: result[k] for k in GREEDY_KEYS} == recorded
+    assert {k: result[k] for k in GREEDY_KEYS if k != "end_boards"} == recorded
 
 
 def test_evaluate_is_deterministic_and_eps_zero_is_pure_greedy():
@@ -71,8 +73,8 @@ def test_checkpoint_is_a_loadable_model_that_differs_from_the_final_one():
 
 
 def test_eval_every_zero_only_tests_at_the_end():
-    run_dir, _ = tiny_run(eval_every=0, steps=200)
-    assert runs.read_jsonl(runs.path(run_dir, runs.GREEDY)) == []
+    run_dir, cfg = tiny_run(eval_every=0, steps=200)
+    assert [g["step"] for g in runs.read_jsonl(runs.path(run_dir, runs.GREEDY))] == [cfg.steps]  # only the final test
     assert not os.path.exists(runs.path(run_dir, runs.CHECKPOINTS))
     assert "final_greedy" in runs.read_json(runs.path(run_dir, runs.CONFIG))
 
@@ -116,19 +118,16 @@ def test_evaluate_reports_standard_errors():
     assert r["score_sem"] >= 0 and r["lines_sem"] >= 0
 
 
-def test_plot_draws_with_and_without_greedy_tests():
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
+def test_dashboard_data_with_and_without_greedy_tests():
+    import json as _json
     from training import plot
     run_dir, _ = tiny_run()
     d = plot.load(runs.path(run_dir, runs.LOG))
     cfg = runs.read_json(runs.path(run_dir, runs.CONFIG))
-    fig = plt.figure(figsize=(16, 15))
     for greedy in (runs.read_jsonl(runs.path(run_dir, runs.GREEDY)), []):
-        plot.draw(fig, d, [], greedy, cfg)
-        fig.savefig(os.path.join(tempfile.mkdtemp(), "t.png"), dpi=40)
-    plt.close(fig)
+        data = plot.dashboard_data(d, [], greedy, cfg)
+        _json.dumps(data, allow_nan=False)  # the page parses it as JavaScript: nan / inf must have become null
+        assert len(data["g"]["step"]) == len(greedy) and len(data["log"]["step"]) == len(d["step"])
 
 
 def test_report_row_and_the_retest_cache():
@@ -166,6 +165,54 @@ def test_last_eval_ignores_noisy_evals():
     with open(runs.path(d, runs.EVALS), "a") as f:  # a test of a checkpoint or of the final model is not "the model's" eval either
         f.write(json.dumps({"lines_per_game": 9.9, "eps": 0.0, "model": "final"}) + "\n")
     assert runs.last_eval(d)["lines_per_game"] == 1.5
+
+
+def long_enough_test():
+    """A test long enough for games to end (random actions: a fresh network just stalls)."""
+    return evaluate(build_model(), 600, SELECT_SEED, eps=1.0)
+
+
+def test_evaluate_reports_how_games_end():
+    r = long_enough_test()
+    assert r["games_ended"] > 0 and r["end_holes"] is not None and r["end_height"] > 0
+    assert 1 <= len(r["end_boards"]) <= 3
+    b = r["end_boards"][-1]
+    assert np.array(b["board"]).shape == (20, 10) and "score" in b and all(len(c) == 3 for c in b["piece"])
+
+
+def test_learning_status():
+    from training.plot import learning_status
+    steps = np.arange(1, 9) * 25000.0
+    assert learning_status(steps, np.array([.1, .3, .5, .7, .9, 1.1, 1.3, 1.5]))[0] == "LEARNING"
+    assert learning_status(steps, np.array([1.5, 1.3, 1.1, .9, .7, .5, .3, .1]))[0] == "GETTING WORSE"
+    assert learning_status(steps, np.array([1, 1.4, .8, 1.3, .9, 1.2, 1.0, 1.1]))[0] == "PLATEAU"
+    assert learning_status(steps[:3], np.array([1., 2., 3.]))[0] == "TOO EARLY"
+
+
+def test_progress_text():
+    from training.plot import progress_text
+    cfg = {"steps": 1000, "started": "2026-01-01 10:00:00"}
+    now = __import__("time").mktime(__import__("time").strptime("2026-01-01 10:10:00", "%Y-%m-%d %H:%M:%S"))
+    t = progress_text(cfg, 250, now)
+    assert "250 of 1,000 (25%)" in t and "running 10m" in t and "30m left" in t
+    assert "finished, took 20m" in progress_text({**cfg, "finished": "2026-01-01 10:20:00"}, 1000)
+
+
+def test_dashboard_data_carries_the_game_over_details_and_the_page_is_written():
+    import json as _json
+    from training import plot
+    run_dir, cfg = tiny_run()
+    r = long_enough_test()  # a test in which games end, so there are boards and statistics
+    with open(runs.path(run_dir, runs.GREEDY), "w") as f:
+        f.write(_json.dumps({"step": 150, "eps": 0.0, **{k: r[k] for k in GREEDY_KEYS}}) + "\n")
+    plot.write_data(run_dir)
+    text = open(runs.path(run_dir, plot.DATA)).read()
+    assert text.startswith("window.TETRIS_DATA = ")
+    data = _json.loads(text[len("window.TETRIS_DATA = "):].rstrip().rstrip(";"))
+    assert data["has_detail"] and data["boards"]["kind"] == "greedy" and data["boards"]["items"]
+    assert set(data["boards"]["tests"]) == {"150"} and len(data["g"]["actions"]) == 7 and data["head"]["best"].startswith("BEST MODEL")
+    page = plot.page_html()
+    assert "uPlot" in page and "TETRIS_DATA" in page and "/*UPLOT_JS*/" not in page  # everything inlined, nothing needs the internet
 
 
 if __name__ == "__main__":

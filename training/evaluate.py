@@ -17,8 +17,11 @@ import numpy as np
 import tetris
 
 from . import runs
-from .features import ACTION_NAMES, encode
+from .features import ACTION_NAMES, encode, surface
 from .model import load
+
+
+KEEP_BOARDS = 3  # game-over boards kept per test, for the dashboard
 
 
 def evaluate(model, steps, seed, envs=64, eps=0.0):
@@ -30,10 +33,12 @@ def evaluate(model, steps, seed, envs=64, eps=0.0):
     gaps = []  # frames between consecutive locks, per board
     locks = deaths = lines = 0
     game_scores, game_lines = [], []
+    end_stats, end_boards = [], []  # at each game over: (holes, height, bumpiness) of the board; and the last few boards themselves
     for _ in range(steps):
         a = np.argmax(np.asarray(model(encode(obs), training=False)), axis=1)
         if eps > 0:
             a = np.where(rng.random(envs) < eps, rng.integers(0, tetris.NUM_ACTIONS, envs), a)
+        prev = obs
         obs, info = env.step(a.astype(np.uint8))
         acts += np.bincount(a, minlength=tetris.NUM_ACTIONS)
         since += 1
@@ -45,6 +50,13 @@ def evaluate(model, steps, seed, envs=64, eps=0.0):
         lines += int(info["lines"].sum())
         game_scores += info["episode_score"][info["done"]].tolist()
         game_lines += info["episode_lines"][info["done"]].tolist()
+        if info["done"].any():  # `prev` is the board the last action was applied to; `obs` already shows the new game
+            over = np.flatnonzero(info["done"])
+            end_stats += surface(prev["board"][over] > 0)[:, :3].tolist()
+            end_boards += [{"board": prev["board"][i].tolist(), "score": int(info["episode_score"][i]), "lines": int(info["episode_lines"][i]),
+                            "piece": [[int(y), int(x), int(prev["piece"][i][y, x])] for y, x in np.argwhere(prev["piece"][i] > 0)]}
+                           for i in over[-KEEP_BOARDS:]]
+            end_boards = end_boards[-KEEP_BOARDS:]
     gaps = np.array(gaps) if gaps else np.zeros(1)
     games = max(deaths, 1)
     r = lambda x: round(float(x), 2)
@@ -56,6 +68,8 @@ def evaluate(model, steps, seed, envs=64, eps=0.0):
         "frames_per_piece_mean": r(gaps.mean()), "frames_per_piece_median": r(np.median(gaps)),
         "frames_per_piece_p90": r(np.percentile(gaps, 90)), "slow_pieces_pct": r((gaps > 300).mean() * 100),
         "actions_pct": {n: r(100 * c / acts.sum()) for n, c in zip(ACTION_NAMES, acts)},
+        **dict(zip(("end_holes", "end_height", "end_bumpiness"), [r(v) for v in np.mean(end_stats, axis=0)] if end_stats else [None] * 3)),
+        "end_boards": end_boards,
     }
 
 
@@ -70,6 +84,7 @@ def main():
     run_dir = runs.resolve(args.run)
     result = {"model": args.model, **evaluate(load(run_dir, args.model), args.steps, args.seed, eps=args.eps)}
     result["when"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    result.pop("end_boards")  # for the dashboard, not for the list of tests
     with open(runs.path(run_dir, runs.EVALS), "a") as f:
         f.write(json.dumps(result) + "\n")
     print(f"run {os.path.basename(run_dir)}")

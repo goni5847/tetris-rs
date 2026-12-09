@@ -1,0 +1,258 @@
+"use strict";
+// Draws data.js (written by training/plot.py) with uPlot. Re-reads it every 15 s; charts keep their zoom between refreshes.
+const REAL = "#e5484d", GREY = "#9aa3b2", GOLD = "#c79a0b", MUTED = "#667085", GRID = "#e4e7ec";
+const COLORS = ["#2f7de1", "#f08c1a", "#1f9d63", "#e5484d", "#7c5cd6", "#c79a0b", "#6b7686", "#0f8b8d", "#b0488f", "#8a5a2b"];
+const REF_COLORS = ["#2f7de1", "#7c5cd6", "#0f8b8d"];
+const ACTIONS = ["noop", "left", "right", "rot_cw", "rot_ccw", "soft", "hard"];
+// piece colours (I O T S Z J L); index 0 empty, 8 = an enclosed hole
+const BOARD = ["#f2f4f7", "#2fb5d6", "#f2c230", "#9b5de5", "#3ab56b", "#e5484d", "#3b6fe0", "#f08c1a", "#f9b4b4"];
+const dpr = () => window.devicePixelRatio || 1;
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
+const fmt = (v, d = 2) => (v == null ? "-" : (+v).toFixed(d));
+const kfmt = (v) => (v >= 1000 ? +(v / 1000).toFixed(1) + "k" : v);
+
+let D = null, charts = [], layoutKey = "", selected = null, zoomed = new Set();
+
+// ---------------------------------------------------------------- chart helpers
+const sync = uPlot.sync("tetris");
+
+function baseSeries() { return { label: "step", value: (u, v) => (v == null ? "" : v.toLocaleString()) }; }
+
+function line(label, stroke, extra = {}) {
+  return { label, stroke, width: 2, points: { show: false }, spanGaps: true, value: (u, v) => fmt(v), ...extra };
+}
+
+function axes(opts) {
+  const common = { stroke: MUTED, grid: { stroke: GRID, width: 1 }, ticks: { show: false }, font: "13px system-ui", size: 52 };
+  return [{ ...common, size: 34, values: (u, v) => v.map(kfmt) },
+    { ...common, values: opts.yFmt || ((u, v) => v.map((x) => +x.toPrecision(3))), ...(opts.ySplits ? { splits: opts.ySplits } : {}) }];
+}
+
+// shaded exploration phase, drawn behind the lines
+function exploreHook(u) {
+  if (!D.explore_end) return;
+  const { left, top, width, height } = u.bbox, x1 = Math.max(left, u.valToPos(0, "x", true)), x2 = Math.min(left + width, u.valToPos(D.explore_end, "x", true));
+  if (x2 <= x1) return;
+  u.ctx.save(); u.ctx.fillStyle = "rgba(102,112,133,0.09)"; u.ctx.fillRect(x1, top, x2 - x1, height); u.ctx.restore();
+}
+
+// error bars (±1 standard error) and the gold star of the best model, for the greedy series `si`
+function greedyHook(si, key) {
+  return (u) => {
+    const g = D.g, sem = g[key + "_sem"], ctx = u.ctx, r = dpr();
+    ctx.save(); ctx.strokeStyle = REAL; ctx.lineWidth = 1.3 * r;
+    g.step.forEach((s, i) => {
+      const v = g[key][i], e = sem && sem[i];
+      if (v == null || e == null) return;
+      const x = u.valToPos(s, "x", true), y1 = u.valToPos(v - e, "y", true), y2 = u.valToPos(v + e, "y", true), c = 4 * r;
+      ctx.beginPath(); ctx.moveTo(x, y1); ctx.lineTo(x, y2); ctx.moveTo(x - c, y1); ctx.lineTo(x + c, y1); ctx.moveTo(x - c, y2); ctx.lineTo(x + c, y2); ctx.stroke();
+    });
+    ctx.restore();
+    const b = g.step.indexOf(D.best_step);
+    if (b >= 0 && g[key][b] != null) {
+      ctx.save(); ctx.font = `${26 * r}px system-ui`; ctx.fillStyle = GOLD; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.strokeStyle = "#fff"; ctx.lineWidth = 3 * r; const x = u.valToPos(g.step[b], "x", true), y = u.valToPos(g[key][b], "y", true);
+      ctx.strokeText("★", x, y); ctx.fillText("★", x, y); ctx.restore();
+    }
+  };
+}
+
+// one chart: tables = [[x, y, y…], …] joined on x; series config for every y, in order
+function addChart(parent, title, note, spec) {
+  const panel = el("div", "panel"); panel.appendChild(el("h3", "", title));
+  const box = el("div", "chart"); panel.appendChild(box);
+  if (note) panel.appendChild(el("div", "note", note));
+  parent.appendChild(panel);
+  const chart = { box, spec, u: null };
+  charts.push(chart);
+  return chart;
+}
+
+function build(chart) {
+  const { data, series, opts = {}, hooks = {} } = chart.spec(D);
+  chart.data = data;
+  const w = chart.box.clientWidth || 400;
+  const o = {
+    width: w, height: 270, series: [baseSeries(), ...series], axes: axes(opts),
+    scales: { x: { time: false }, y: opts.y || { range: (u, lo, hi) => [0, hi * 1.1 || 1] } },
+    cursor: { sync: { key: sync.key }, drag: { x: true, y: false }, points: { size: 7 } },
+    legend: { live: opts.live !== false },
+    hooks: {
+      drawClear: [exploreHook, ...(hooks.drawClear || [])], draw: hooks.draw || [],
+      setScale: [(u, key) => { if (key === "x") { const s = u.scales.x; if (chart.xrange && (s.min !== chart.xrange[0] || s.max !== chart.xrange[1])) zoomed.add(chart); } }],
+    },
+    bands: opts.bands,
+  };
+  chart.u = new uPlot(o, data, chart.box);
+  chart.xrange = [chart.u.scales.x.min, chart.u.scales.x.max];
+  zoomed.delete(chart);
+  chart.u.over.addEventListener("click", () => selectNearest(chart.u));
+  chart.u.over.addEventListener("dblclick", () => { chart.u.setData(chart.data, true); zoomed.delete(chart); });
+}
+
+function update(chart) {
+  const { data } = chart.spec(D);
+  chart.data = data;
+  if (zoomed.has(chart)) { const s = chart.u.scales.x, [a, b] = [s.min, s.max]; chart.u.setData(data, false); chart.u.setScale("x", { min: a, max: b }); }
+  else { chart.u.setData(data, true); chart.xrange = [chart.u.scales.x.min, chart.u.scales.x.max]; }
+}
+
+// ---------------------------------------------------------------- specs
+const join = (tables) => uPlot.join(tables);
+
+function modelSpec(key, label) {
+  return (D) => {
+    const tables = [], series = [];
+    D.others.forEach((o, i) => { tables.push([o.step, o[key]]); series.push(line(o.name, REF_COLORS[i % 3] + "aa", { width: 1.4 })); });
+    tables.push([D.log.step, D.log[key]]); series.push(line("training log", GREY, { width: 2 }));
+    tables.push([D.g.step, D.g[key]]); series.push(line("greedy test", REAL, { width: 2.2, points: { show: true, size: 8, fill: REAL, stroke: REAL } }));
+    const gi = series.length;
+    return { data: join(tables), series, hooks: { draw: [(u) => greedyHook(gi, key)(u)] } };
+  };
+}
+
+function actionsSpec(D) {
+  let src = D.has_detail ? D.g : D.log;
+  if (D.has_detail) {  // tests without details (older records) are left out, not drawn as zeros
+    const keep = src.step.map((s, i) => i).filter((i) => src.actions.noop[i] != null);
+    src = { step: keep.map((i) => src.step[i]), actions: Object.fromEntries(ACTIONS.map((a) => [a, keep.map((i) => src.actions[a][i])])) };
+  }
+  const raw = src.actions, step = src.step;
+  // stacked areas: every series is the running total, drawn from the top one down so the lower ones show on top of it
+  const order = ACTIONS.map((a, i) => i), cum = [];
+  let acc = new Array(step.length).fill(0);
+  ACTIONS.forEach((a) => { acc = acc.map((v, i) => v + (raw[a][i] || 0)); cum.push(acc); });
+  const series = [...order].reverse().map((i) => ({
+    label: ACTIONS[i], stroke: COLORS[i], fill: COLORS[i] + "e6", width: 0, points: { show: false },
+    value: (u, v, si, idx) => (idx == null ? "-" : fmt(raw[ACTIONS[i]][idx], 1) + " %"),
+  }));
+  return { data: [step, ...[...order].reverse().map((i) => cum[i])], series, opts: { y: { range: () => [0, 100] } } };
+}
+
+function speedSpec(D) {
+  return { data: [D.g.step, D.g.fpp_median, D.g.fpp_mean],
+    series: [line("median piece", REAL, { points: { show: true, size: 7, fill: REAL, stroke: REAL } }), line("mean (slow pieces pull it up)", COLORS[1], { dash: [6, 4], points: { show: true, size: 6, fill: COLORS[1], stroke: COLORS[1] } })] };
+}
+
+function surfaceSpec(D) {
+  const src = D.has_detail ? D.g : D.log, k = D.has_detail ? ["end_holes", "end_height", "end_bumpiness"] : ["holes", "height", "bumpiness"];
+  const pts = D.has_detail ? { points: { show: true, size: 7 } } : {};
+  return { data: [src.step, ...k.map((x) => src[x])], series: [line("holes", COLORS[2], { ...pts }), line("total height", COLORS[3], { ...pts }), line("bumpiness", COLORS[4], { ...pts })] };
+}
+
+const totalSpec = (D) => ({ data: [D.log.step, D.log.total], series: [line("sum of all terms", COLORS[2])], opts: { y: { range: (u, lo, hi) => [Math.min(lo, 0), Math.max(hi, 0) + 1] } } });
+// reward terms span -300 .. +30: shown on an asinh scale (linear near 0, compressed far from it), labels in real values
+const ASINH = 5, asinh = (v) => (v == null ? null : Math.asinh(v / ASINH)), unasinh = (v) => ASINH * Math.sinh(v);
+const termsSpec = (D) => {
+  const names = Object.keys(D.log.terms), ticks = [-300, -100, -30, -10, -3, 0, 3, 10, 30];
+  return { data: [D.log.step, ...names.map((n) => D.log.terms[n].map(asinh))],
+    series: names.map((n, i) => line(n, COLORS[i % 10], { width: 1.8, value: (u, v) => (v == null ? "-" : fmt(unasinh(v), 1)) })),
+    opts: { live: false, y: { range: () => [asinh(-300), asinh(30)] }, ySplits: () => ticks.map(asinh), yFmt: (u, sp) => sp.map((v) => +unasinh(v).toFixed(0)) } };
+};
+const qSpec = (D) => ({ data: [D.log.step, D.log.q], series: [line("max Q", COLORS[0])], opts: { y: { range: (u, lo, hi) => [Math.min(lo, 0), hi * 1.1 + 0.01] } } });
+const lossSpec = (D) => ({ data: [D.log.step, D.log.loss, D.log.td], series: [line("loss", COLORS[3]), line("TD error", COLORS[1])] });
+
+// ---------------------------------------------------------------- boards
+function drawBoard(canvas, b, markHoles) {
+  const cell = 16, rows = b.board.length, cols = b.board[0].length;
+  canvas.width = cols * cell; canvas.height = rows * cell;
+  const ctx = canvas.getContext("2d"); ctx.fillStyle = BOARD[0]; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const filled = (r, c) => b.board[r][c] > 0, seen = new Array(cols).fill(false);
+  let holes = 0;
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    let v = b.board[r][c];
+    if (v > 0) seen[c] = true;
+    else if (seen[c]) { holes++; if (markHoles) v = 8; }
+    if (v > 0) { ctx.fillStyle = BOARD[v]; ctx.fillRect(c * cell, r * cell, cell - 1, cell - 1); }
+  }
+  (b.piece || []).forEach(([r, c, v]) => { ctx.fillStyle = BOARD[v]; ctx.fillRect(c * cell, r * cell, cell - 1, cell - 1); });
+  return holes;
+}
+
+function figure(b, caption, cls, markHoles, onclick) {
+  const f = el("figure", cls || ""), cap = el("figcaption"), cv = document.createElement("canvas");
+  const holes = drawBoard(cv, b, markHoles);
+  cap.textContent = `${caption}${b.score != null ? " · score " + b.score : ""}${markHoles ? " · " + holes + " holes" : ""}`;
+  f.append(cap, cv); if (onclick) f.onclick = onclick;
+  return f;
+}
+
+function renderBoards() {
+  const strip = $("strip"), sel = $("selected");
+  strip.innerHTML = ""; sel.innerHTML = "";
+  const greedy = D.boards.kind === "greedy";
+  D.boards.items.forEach((b) => {
+    const best = greedy && b.step === D.best_step;
+    const f = figure(b, `${best ? "★ " : ""}${kfmt(b.step)}`, selected === b.step ? "sel" : "", greedy, greedy ? () => { selected = b.step; renderBoards(); } : null);
+    if (best) f.querySelector("figcaption").className = "best";
+    strip.appendChild(f);
+  });
+  const tests = D.boards.tests, steps = Object.keys(tests).map(Number);
+  if (greedy && steps.length) {
+    const step = steps.includes(selected) ? selected : (steps.includes(D.best_step) ? D.best_step : steps[steps.length - 1]);
+    $("selected-title").innerHTML = `Games of the test at step ${step.toLocaleString()} <small>(the last ${tests[step].length} that ended; click any chart or board to pick another test)</small>`;
+    tests[step].forEach((b, i) => sel.appendChild(figure(b, `game ${i + 1}`, "", true)));
+  }
+}
+
+function selectNearest(u) {
+  if (u.cursor.idx == null || !D.g.step.length) return;
+  const x = u.data[0][u.cursor.idx];
+  let best = D.g.step[0];
+  D.g.step.forEach((s) => { if (Math.abs(s - x) < Math.abs(best - x)) best = s; });
+  selected = best; renderBoards();
+}
+
+// ---------------------------------------------------------------- page
+function section(parent, text, cls, aside) {
+  parent.appendChild(el("h2", cls, `<span>${text}</span><small>${aside || ""}</small>`));
+}
+
+function layout() {
+  const main = $("main"); main.innerHTML = ""; charts.forEach((c) => c.u && c.u.destroy()); charts = []; zoomed.clear();
+  const row = (cls) => { const r = el("div", "row " + (cls || "")); main.appendChild(r); return r; };
+  const det = D.has_detail;
+
+  section(main, "THE MODEL: greedy test, no random actions", "real", "what make eval / watch play · bars ±1 std. error · ★ best model · grey area: exploring · drag to zoom, double-click to reset");
+  let r = row();
+  [["lpg", "Lines cleared per game"], ["score", "Score per game"], ["rate", "Lines per 1000 frames"]].forEach(([k, t]) => addChart(r, t, "", modelSpec(k)));
+
+  section(main, "WHAT THE MODEL DOES", det ? "real" : "train", det ? "" : "training log shown: this run did not record the model's own details");
+  r = row();
+  addChart(r, `Actions (${det ? "greedy test" : "training log"})`, "share of frames, stacked; hover for each", actionsSpec);
+  if (det) addChart(r, "Speed: frames per piece", "small = hard-drops at once", speedSpec);
+  addChart(r, `Board at game over (${det ? "greedy test" : "training log"})`, "", surfaceSpec);
+
+  section(main, "THE MODEL'S BOARDS AT GAME OVER", D.boards.kind === "greedy" ? "real" : "train", D.boards.kind === "greedy" ? "oldest left · holes in red · ★ best model · click one to see that test's games" : "from the training log (this run did not record the model's own)");
+  main.appendChild(el("div", "boards", "")).id = "strip";
+  const st = el("h2", "real"); st.id = "selected-title"; main.appendChild(st);
+  const big = el("div", "boards big"); big.id = "selected"; main.appendChild(big);
+
+  section(main, "WHILE TRAINING", "train", "exploring, weights changing: looks better than the model is · reward per 1000 steps");
+  r = row("four");
+  addChart(r, "Total reward", "", totalSpec);
+  addChart(r, "Reward by term", "", termsSpec);
+  if (D.log.q) addChart(r, "Mean max Q-value", "runaway growth = unstable", qSpec);
+  if (D.log.loss) addChart(r, "Loss and TD error", "", lossSpec);
+  charts.forEach(build);
+}
+
+function render(data) {
+  D = data;
+  $("best").textContent = D.head.best || ""; $("latest").textContent = D.head.latest || ""; $("info").textContent = D.head.info || "";
+  const st = $("status"); st.textContent = D.head.status ? "● " + D.head.status.text : ""; st.style.color = D.head.status ? D.head.status.color : MUTED;
+  const key = [D.has_detail, D.has_err, D.others.map((o) => o.name).join(), D.boards.kind, !!D.log.q, !!D.log.loss, Object.keys(D.log.terms).join()].join("|");
+  if (key !== layoutKey) { layoutKey = key; layout(); } else charts.forEach(update);
+  renderBoards();
+  $("footer").textContent = `data from ${D.generated} · refreshes every 15 s`;
+}
+
+function load() {
+  const s = document.createElement("script"); s.src = "data.js?t=" + Date.now();
+  s.onload = () => { s.remove(); if (window.TETRIS_DATA) render(window.TETRIS_DATA); };
+  s.onerror = () => s.remove();
+  document.head.appendChild(s);
+}
+new ResizeObserver(() => charts.forEach((c) => c.u && c.u.setSize({ width: c.box.clientWidth, height: 270 }))).observe(document.body);
+load(); setInterval(load, 15000);

@@ -53,8 +53,8 @@ runs:  ## list all training runs: main settings, best model's greedy test, last 
 report:  ## results table of all runs for the paper, as markdown (ARGS="--retest --csv results.csv": re-test best/final on fresh seeds, write CSV)
 	uv run --no-sync --with keras --with jax python -m training.report $(ARGS)
 
-plot:  ## live training charts for a run: open runs/<run>/training.html in a browser (RUN=<folder>, default latest)
-	uv run --no-sync python -m training.plot $(RUN) --follow
+plot:  ## live interactive dashboard for a run: open runs/<run>/training.html in a browser (RUN=<folder>, default latest); runs at lowest CPU priority
+	nice -n 19 uv run --no-sync python -m training.plot $(RUN) --follow
 
 clean:  ## delete build output (Rust target/ and the compiled module)
 	cargo clean

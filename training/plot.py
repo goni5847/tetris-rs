@@ -1,39 +1,35 @@
-"""Plot a run's training_log.csv written by training/train.py (default: the latest run under runs/).
+"""The dashboard of a run: one interactive page, read top to bottom.
 
-    python -m training.plot [run] --follow   # live: keeps <run>/training.png up to date;
-                                       # open <run>/training.html in a browser (reloads itself)
-    python -m training.plot [run] --save out.png   # one-off image
+    python -m training.plot [run]            # write the page once
+    python -m training.plot [run] --follow   # live: rewrite the data when training writes new results
+
+Open <run>/training.html in a browser. The page is plain HTML + JavaScript (uPlot, vendored in training/web/, no internet needed):
+the charts fill the window, show exact values when you hover, zoom when you drag over them (double-click resets) and a click on a
+chart selects that greedy test and shows its game-over boards. This script only turns the run's files into <run>/data.js (small,
+a few hundred points); the browser re-reads it every 15 s. Nothing is drawn in Python, so it costs training nothing.
+
+  1. the headline: the best model, the latest test, and whether the run is LEARNING / on a PLATEAU / getting worse
+  2. THE MODEL: the greedy tests (no random actions) of lines, score and speed, next to the training log and earlier runs
+  3. WHAT THE MODEL DOES: its actions, speed and the state of its boards at game over (greedy tests; older runs show the training log)
+  4. THE MODEL'S BOARDS: how its games end, holes marked in red
+  5. WHILE TRAINING: reward, Q-value and loss (exploring, weights changing)
 """
 import argparse
+import json
 import os
+import re
 import time
 
-import matplotlib
-
-matplotlib.use("Agg")  # image files only: no GUI toolkit needed
-import matplotlib.pyplot as plt
-import matplotlib.ticker
-from matplotlib.colors import ListedColormap
 import numpy as np
 
-from . import runs
+from . import report, runs
 from .features import ACTION_NAMES as ACTIONS
 
-
-BG, PANEL, GRID, TEXT, MUTED = "#ffffff", "#ffffff", "#e4e7ec", "#1d2430", "#667085"
-# One colour per series, readable on white; the same colour means the same thing in every chart.
-COLORS = ["#2f7de1", "#f08c1a", "#1f9d63", "#e5484d", "#7c5cd6", "#c79a0b", "#6b7686", "#0f8b8d", "#b0488f", "#8a5a2b"]
-
-plt.rcParams.update({
-    "figure.facecolor": BG, "axes.facecolor": PANEL, "savefig.facecolor": BG,
-    "axes.edgecolor": GRID, "axes.labelcolor": MUTED, "axes.titlecolor": TEXT,
-    "xtick.color": MUTED, "ytick.color": MUTED, "text.color": TEXT,
-    "axes.titlesize": 12, "axes.titleweight": "bold", "axes.titlelocation": "left", "axes.titlepad": 10,
-    "axes.spines.top": False, "axes.spines.right": False,
-    "axes.grid": True, "axes.axisbelow": True, "grid.color": GRID, "grid.linewidth": 0.8,
-    "font.size": 10, "lines.linewidth": 2.2, "legend.frameon": False,
-    "font.family": "sans-serif",
-})
+GREEN, AMBER, RED, MUTED = "#1f9d63", "#f08c1a", "#e5484d", "#667085"  # verdict colours
+SMOOTH = 5  # logging windows in the moving average
+MIN_REDRAW = 10  # seconds between rewrites of data.js in follow mode
+WEB = os.path.join(os.path.dirname(__file__), "web")
+DATA = "data.js"
 
 
 def load(path):
@@ -44,11 +40,6 @@ def load(path):
     return {h: data[:, i] for i, h in enumerate(header)}
 
 
-SMOOTH = 5  # logging windows in the moving average (2000 steps each)
-# Tetris piece colours (I O T S Z J L) for the board snapshots; index 0 is an empty cell.
-BOARD_CMAP = ListedColormap(["#f2f4f7", "#2fb5d6", "#f2c230", "#9b5de5", "#3ab56b", "#e5484d", "#3b6fe0", "#f08c1a"])
-
-
 def smooth(y, w=SMOOTH):
     """Trailing moving average (same length as y; early points average what exists)."""
     c = np.cumsum(np.insert(y, 0, 0.0))
@@ -57,32 +48,19 @@ def smooth(y, w=SMOOTH):
     return (c[i] - c[lo]) / (i - lo)
 
 
-def line(ax, x, y, color, label, w=SMOOTH, **kw):
-    """Faint raw values with a solid smoothed line on top."""
-    ax.plot(x, y, color=color, alpha=0.22, lw=1.2)
-    ax.plot(x, smooth(y, w), color=color, label=label, **kw)
-
-
-def entropy(d):
-    """Normalised entropy of the actions taken: 0 = always the same action, 1 = all seven equally often."""
-    p = np.stack([d["a_" + a] for a in ACTIONS], axis=1) / 100.0
-    p = p / np.maximum(p.sum(axis=1, keepdims=True), 1e-9)
-    return -(p * np.log(np.where(p > 0, p, 1))).sum(axis=1) / np.log(len(ACTIONS))
-
-
-def legend(ax, **kw):
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.16), ncol=kw.pop("ncol", 4), fontsize=8.5,
-              labelcolor=MUTED, handlelength=1.2, columnspacing=1.2, **kw)
-
-
-GREY, REAL, GOLD = "#9aa3b2", COLORS[3], COLORS[5]  # training log = grey, the model's greedy test = red, best model = gold star
-
 
 def greedy_series(records, cfg):
-    """Greedy-test records (greedy_eval.jsonl) -> dict of arrays: step, rate (lines per 1000 frames), lpg (lines per game),
-    ppg (pieces per game), score and their `*_sem` errors. Missing values are nan (see runs.greedy_stats for older records)."""
+    """Greedy-test records (greedy_eval.jsonl) -> dict of arrays, nan where a record lacks the value:
+    step, rate (lines per 1000 frames), lpg (lines per game), ppg (pieces per game), score and their `*_sem` errors (see runs.greedy_stats);
+    fpp_median / fpp_mean (frames per piece), slow (% of pieces over 300 frames), end_holes / end_height / end_bumpiness (mean over
+    games, at game over); actions: (7, n) percent of frames per action."""
     rows = [{"step": r["step"], **runs.greedy_stats(r, cfg)} for r in records]
-    return {k: np.array([row[k] for row in rows], float) for k in ("step", "rate", "rate_sem", "lpg", "lpg_sem", "ppg", "score", "score_sem")}
+    g = {k: np.array([row[k] for row in rows], float) for k in ("step", "rate", "rate_sem", "lpg", "lpg_sem", "ppg", "score", "score_sem")}
+    for key, field in (("fpp_median", "frames_per_piece_median"), ("fpp_mean", "frames_per_piece_mean"), ("slow", "slow_pieces_pct"),
+                       ("end_holes", "end_holes"), ("end_height", "end_height"), ("end_bumpiness", "end_bumpiness")):
+        g[key] = np.array([np.nan if r.get(field) is None else r[field] for r in records], float)
+    g["actions"] = np.array([[(r.get("actions_pct") or {}).get(a, np.nan) for r in records] for a in ACTIONS], float).reshape(len(ACTIONS), len(records))
+    return g
 
 
 def log_per_game(d, cfg, window):
@@ -94,203 +72,197 @@ def log_per_game(d, cfg, window):
     return np.where(games > 0, d["lines_cleared"] / np.maximum(games, 1e-9), np.nan)
 
 
-def section(fig, ax, text, color=MUTED):
-    """Bold heading above the row whose first panel is `ax`."""
-    fig.text(0.05, ax.get_position().y1 + 0.034, text, fontsize=11.5, fontweight="bold", color=color, ha="left", va="bottom")
+def learning_status(steps, rates, last=6):
+    """Is the run still improving? A heuristic on the last `last` greedy tests: fit a straight line to lines per 1000 frames.
+    Returns (label, slope per 100k steps or None, colour): LEARNING if the slope is clearly up (more than 2 standard errors),
+    GETTING WORSE if clearly down, PLATEAU otherwise, TOO EARLY with fewer than 4 tests."""
+    ok = ~np.isnan(rates)
+    x, y = steps[ok][-last:], rates[ok][-last:]
+    if len(x) < 4:
+        return "TOO EARLY", None, MUTED
+    dx = x - x.mean()
+    slope = (dx * (y - y.mean())).sum() / (dx ** 2).sum()
+    se = np.sqrt(((y - y.mean() - slope * dx) ** 2).sum() / (len(x) - 2) / (dx ** 2).sum())
+    label, color = ("LEARNING", GREEN) if slope > 2 * se else ("GETTING WORSE", RED) if slope < -2 * se else ("PLATEAU", AMBER)
+    return label, slope * 1e5, color
 
 
-def greedy_panel(ax, x, g, key, best, log, star_label=None):
-    """The model's greedy test g[key] as red dots with error bars g[key + "_sem"] (+-1 standard error), the best test (index `best`)
-    as a gold star; the training log (x, log) in grey for comparison."""
-    ax.plot(x, smooth(log), color=GREY, lw=1.8, label="training log (exploring, weights moving)")
-    ax.errorbar(g["step"], g[key], yerr=g[key + "_sem"], color=REAL, marker="o", ms=5, lw=1.8, capsize=3, elinewidth=1.1,
-                label="greedy test (the model)", zorder=4)
-    if best is not None and not np.isnan(g[key][best]):
-        ax.plot(g["step"][best], g[key][best], "*", ms=18, color=GOLD, mec="white", ls="", zorder=5, label=star_label)
-    ax.set_ylim(bottom=0)
-    legend(ax, ncol=3)
+def duration(seconds):
+    m = int(round(seconds / 60))
+    return f"{m // 60}h {m % 60:02d}m" if m >= 60 else f"{m}m"
 
 
-def draw(fig, d, boards=(), greedy=(), cfg=None):
-    """`greedy`: records of greedy_eval.jsonl (the model tested without random actions); `cfg`: the run's config.json."""
+def progress_text(cfg, step, now=None):
+    """'step 120,000 of 300,000 (40%) · running 21m, about 31m left' (or 'finished, took 52m')."""
+    total = cfg.get("steps") or step
+    parts = [f"step {step:,} of {total:,} ({100 * step / total:.0f}%)"]
+    when = lambda s: time.mktime(time.strptime(s, "%Y-%m-%d %H:%M:%S"))
+    if cfg.get("started") and cfg.get("finished"):
+        parts.append(f"finished, took {duration(when(cfg['finished']) - when(cfg['started']))}")
+    elif cfg.get("started") and step > 0:
+        elapsed = (now or time.time()) - when(cfg["started"])
+        parts.append(f"running {duration(elapsed)}, about {duration(elapsed * (total - step) / step)} left")
+    return "  ·  ".join(parts)
+
+
+def short_name(run_name):
+    return re.sub(r"^\d{8}-\d{6}-?", "", run_name) or run_name
+
+
+def previous_runs(run_dir, limit=3):
+    """The `limit` other runs with the best greedy results, as [(name, greedy_series)], to draw behind this run."""
+    found = []
+    for name in sorted(os.listdir(runs.ROOT)) if os.path.isdir(runs.ROOT) else []:
+        other = os.path.join(runs.ROOT, name)
+        if name == "latest" or os.path.realpath(other) == os.path.realpath(run_dir) or not os.path.isdir(other):
+            continue
+        records = runs.read_jsonl(runs.path(other, runs.GREEDY))
+        if len(records) >= 2 and os.path.exists(runs.path(other, runs.CONFIG)):
+            g = greedy_series(records, runs.read_json(runs.path(other, runs.CONFIG)))
+            if not np.all(np.isnan(g["rate"])):
+                found.append((np.nanmax(g["rate"]), short_name(name), g))
+    return [(name, g) for _, name, g in sorted(found, key=lambda t: -t[0])[:limit]]
+
+
+
+# ---------------------------------------------------------------- the page's data
+
+def clean(v):
+    """numpy / nan -> plain JSON values (nan becomes null, floats are rounded: the page needs 4 digits, not 17)."""
+    if isinstance(v, dict):
+        return {k: clean(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [clean(x) for x in v]
+    if isinstance(v, np.ndarray):
+        return clean(v.tolist())
+    if isinstance(v, (float, np.floating)):
+        return None if not np.isfinite(v) else round(float(v), 4)
+    if isinstance(v, np.integer):
+        return int(v)
+    return v
+
+
+def pick_boards(records, best_step, count=8):
+    """One game-over board per greedy test (its last game): evenly spread over the run, always with the latest and the best."""
+    have = [r for r in records if r.get("end_boards")]
+    if len(have) > count:
+        keep = {int(i) for i in np.linspace(0, len(have) - 1, count - 2).round()} | {len(have) - 1}
+        keep |= {i for i, r in enumerate(have) if r["step"] == best_step}
+        have = [r for i, r in enumerate(have) if i in keep]
+    return [{"step": r["step"], **r["end_boards"][-1]} for r in have][-count:]
+
+
+def headline(g, best, best_step, last, cfg, now, has_err):
+    """The text lines at the top of the page: best model, latest test, learning verdict, progress."""
+    num = lambda v, f: "-" if np.isnan(v) else format(v, f)
+    stats = lambda i: f"{num(g['lpg'][i], '.2f')} lines/game  ·  {num(g['ppg'][i], '.1f')} pieces/game  ·  score {num(g['score'][i], '.0f')}"
+    head = {"best": None, "latest": None, "status": None}
+    if best is not None:
+        latest = len(g["step"]) - 1
+        delta = "  (the best one)" if latest == best else (f"  ({g['lpg'][latest] - g['lpg'][best]:+.2f} lines/game vs best)" if not np.isnan(g["lpg"][latest]) else "")
+        head["best"] = f"BEST MODEL (step {int(best_step):,}):  {stats(best)}"
+        head["latest"] = f"latest test (step {int(g['step'][latest]):,}):  {stats(latest)}{delta}"
+        label, slope, color = learning_status(g["step"], g["rate"])
+        verdict = {"LEARNING": "still improving", "PLATEAU": "no clear trend", "GETTING WORSE": "going down", "TOO EARLY": "fewer than 4 tests"}[label]
+        trend = f"  {slope:+.2f} lines/1000 frames per 100k steps, last {min(6, int(np.sum(~np.isnan(g['rate']))))} tests" if slope is not None else ""
+        ago = latest - best
+        when = f"best test was {ago} test{'s' * (ago != 1)} ago" if ago else "latest test is the best"
+        head["status"] = {"text": f"{label}: {verdict}{trend}  ·  {when}", "color": color}
+    else:
+        head["best"] = f"no greedy test yet: step {int(last['step']):,}, {last['pieces_per_game']:.1f} pieces/game in the training log"
+        head["latest"] = "the first test comes after --eval-every steps; until then the curves are the training log (exploring, weights moving)"
+    changes = report.changes(cfg) if cfg else "defaults"
+    info = [progress_text(cfg, int(last["step"]), now), f"ε {last['eps']:.2f}", "" if changes == "defaults" else f"changed: {changes}",
+            f"commit {cfg.get('commit')}{' + edits' if cfg.get('dirty') else ''}" if cfg.get("commit") else "",
+            "" if not len(g["step"]) or has_err else "no error bars (older run)"]
+    head["info"] = "  ·  ".join(p for p in info if p)
+    return head
+
+
+def dashboard_data(d, boards=(), greedy=(), cfg=None, others=(), now=None):
+    """Everything the page draws, as plain data. `d`: training log; `boards`: game-over boards of training (fallback);
+    `greedy`: records of greedy_eval.jsonl; `cfg`: config.json; `others`: [(name, greedy_series)] of earlier runs."""
     cfg = cfg or {}
-    fig.clear()
-    gs = fig.add_gridspec(5, 3, left=0.05, right=0.985, top=0.895, bottom=0.04, wspace=0.22, hspace=0.95)
-    ax_ = lambda r, c: fig.add_subplot(gs[r, c])
     x = d["step"]
-    last = {k: v[-1] for k, v in d.items()}
-    terms = [k[2:] for k in d if k.startswith("r_")]  # reward terms of this run, from its own log header
-    total = sum(d["r_" + k] for k in terms)
-    have = lambda *keys: all(k in d for k in keys)
     g = greedy_series(greedy, cfg)
+    have = len(g["step"]) > 0
     best_step = (cfg.get("best") or {}).get("step")
-    if best_step is None and len(g["step"]):  # run still going: the best test so far
+    if best_step is None and have and not np.all(np.isnan(g["rate"])):  # run still going: the best test so far
         best_step = g["step"][int(np.nanargmax(g["rate"]))]
     hit = np.flatnonzero(g["step"] == best_step)
-    best = int(hit[0]) if len(hit) else None  # index of the best model among the greedy tests
-    has_err = not np.all(np.isnan(g["lpg_sem"]))
+    best = int(hit[0]) if len(hit) else None
+    has_err = have and not np.all(np.isnan(g["lpg_sem"]))
+    has_detail = have and not np.all(np.isnan(g["end_holes"]))
     window = (x[1] - x[0]) * cfg.get("n_envs", 64) if len(x) > 1 else np.nan  # frames per logging window
-    fmt = lambda v, f: "-" if np.isnan(v) else format(v, f)
+    sm = lambda v: smooth(np.asarray(v, float))
+    terms = [k[2:] for k in d if k.startswith("r_")]  # reward terms of this run, from its own log header
+    total = sum(d["r_" + k] for k in terms)
+    items = pick_boards(greedy, best_step)
+    kind = "greedy"
+    if not items and len(boards):  # no details: the training log's boards (a piece is falling in them, so holes are not marked)
+        picks = np.linspace(0, len(boards) - 1, min(8, len(boards))).round().astype(int)
+        items, kind = [{"step": boards[i]["step"], "board": boards[i]["board"], "score": boards[i].get("score")} for i in picks], "training"
+    return clean({
+        "generated": time.strftime("%H:%M:%S", time.localtime(now)) if now else time.strftime("%H:%M:%S"),
+        "head": headline(g, best, best_step, {k: v[-1] for k, v in d.items()}, cfg, now, has_err),
+        "has_detail": bool(has_detail), "has_err": bool(has_err), "best_step": best_step,
+        "explore_end": cfg["steps"] * cfg.get("eps_decay", 0.5) * (1 - cfg.get("eps_min", 0.01)) if cfg.get("steps") else None,
+        "g": {**{k: g[k] for k in ("step", "lpg", "lpg_sem", "score", "score_sem", "rate", "rate_sem", "fpp_median", "fpp_mean", "end_holes", "end_height", "end_bumpiness")},
+              "actions": {a: g["actions"][i] for i, a in enumerate(ACTIONS)}},
+        "log": {"step": x, "lpg": sm(log_per_game(d, cfg, window)), "score": sm(d["score_mean"]), "rate": sm(d["lines_cleared"] / (window / 1000)),
+                "actions": {a: sm(d["a_" + a]) for a in ACTIONS}, "holes": sm(d["holes"]), "height": sm(d["height"]), "bumpiness": sm(d["bumpiness"]),
+                "terms": {k: sm(d["r_" + k]) for k in terms}, "total": sm(total),
+                "q": sm(d["q_mean"]) if "q_mean" in d else None, "loss": sm(d["loss"]) if "loss" in d else None,
+                "td": sm(d["td_error"]) if "td_error" in d else None},
+        "others": [{"name": n, **{k: og[k][og["step"] <= x.max()] for k in ("step", "lpg", "score", "rate")}} for n, og in others],  # not longer than this run
+        "boards": {"kind": kind, "items": items,
+                   "tests": {r["step"]: r["end_boards"] for r in greedy if r.get("end_boards")}},
+    })
 
-    # ---- headline: the model first, the training state second
-    if best is not None:
-        fig.suptitle(
-            f"BEST MODEL (greedy test, step {int(best_step):,}):  {fmt(g['lpg'][best], '.2f')} lines/game  ·  {fmt(g['ppg'][best], '.1f')} pieces/game  ·  "
-            f"score {fmt(g['score'][best], '.0f')}  ·  {fmt(g['rate'][best], '.2f')} lines/1000 frames",
-            x=0.05, ha="left", fontsize=14, fontweight="bold", color=REAL, y=0.99)
-        bars = "bars = ±1 standard error" if has_err else "no error bars: run made before they were stored"
-        fig.text(0.05, 0.962, f"{len(g['step'])} greedy tests ({bars})  ·  training is at step {int(last['step']):,}, ε {last['eps']:.2f}, "
-                 f"{int(last['games']):,} games played", fontsize=10.5, color=MUTED, ha="left")
-    else:
-        fig.suptitle(
-            f"step {int(last['step']):,}   ·   ε {last['eps']:.2f}   ·   {int(last['games']):,} games   ·   "
-            f"{last['pieces_per_game']:.1f} pieces/game (training log)   ·   holes {last['holes']:.1f}",
-            x=0.05, ha="left", fontsize=13, fontweight="bold", y=0.985)
-        fig.text(0.05, 0.955, "no greedy tests in this run: the curves below come from the training log (exploring, weights moving)",
-                 fontsize=10.5, color=MUTED, ha="left")
 
-    # ---- row 0: THE MODEL
-    ax = ax_(0, 0)
-    ax.set_title("Lines cleared per game")
-    greedy_panel(ax, x, g, "lpg", best, log_per_game(d, cfg, window), star_label="best model")
-    section(fig, ax, "THE MODEL: greedy test, no random actions (this is what make eval and make watch play)", REAL)
+def page_html():
+    """The page, with uPlot and our script inlined: one file that needs nothing but data.js next to it."""
+    read = lambda name: open(os.path.join(WEB, name)).read()
+    return (read("dashboard.html").replace("/*UPLOT_CSS*/", read("uPlot.min.css")).replace("/*DASHBOARD_CSS*/", read("dashboard.css"))
+            .replace("/*UPLOT_JS*/", read("uPlot.iife.min.js")).replace("/*DASHBOARD_JS*/", read("dashboard.js")))
 
-    ax = ax_(0, 1)
-    ax.set_title("Score per game (100 points per line)")
-    greedy_panel(ax, x, g, "score", best, d["score_mean"])
 
-    ax = ax_(0, 2)
-    ax.set_title("Lines per 1000 frames (speed counts)")
-    greedy_panel(ax, x, g, "rate", best, d["lines_cleared"] / (window / 1000))
-
-    # ---- row 1: the training log
-    ax = ax_(1, 0)
-    ax.set_title("Pieces per game")
-    line(ax, x, d["pieces_per_game"], COLORS[4], "pieces per game")
-    section(fig, ax, "WHILE TRAINING: exploring and with weights changing, so it looks better than the model really is", MUTED)
-
-    ax = ax_(1, 1)
-    ax.set_title("Lines cleared per window")
-    ax.bar(x, d["lines_cleared"], width=(x[1] - x[0]) * 0.7 if len(x) > 1 else 1, color=COLORS[2], alpha=0.35)
-    ax.plot(x, smooth(d["lines_cleared"]), color=COLORS[2])
-
-    ax = ax_(1, 2)
-    ax.set_title("Mean max Q-value")
-    if have("q_mean"):
-        line(ax, x, d["q_mean"], COLORS[0], "Q")
-        ax.axhline(0, color=MUTED, lw=1)
-        ax.text(0.99, 0.9, "runaway growth = unstable", transform=ax.transAxes, ha="right", color=MUTED, fontsize=8)
-
-    # ---- row 2: what drives learning
-    ax = ax_(2, 0)
-    ax.set_title("Total reward per 1000 steps")
-    line(ax, x, total, COLORS[2], "sum of all terms")
-    ax.axhline(0, color=MUTED, lw=1)
-    ax.text(0.99, 0.04, f"now {smooth(total)[-1]:+.1f}", transform=ax.transAxes, ha="right", color=COLORS[2], fontsize=10, fontweight="bold")
-    section(fig, ax, "WHAT DRIVES LEARNING", MUTED)
-
-    ax = ax_(2, 1)
-    ax.set_title("Reward per 1000 steps, by term")
-    for k, c in zip(terms, COLORS):
-        ax.plot(x, smooth(d["r_" + k]), color=c, label=k, lw=1.8)
-    ax.axhline(0, color=MUTED, lw=1)
-    ax.set_yscale("symlog", linthresh=5)  # linear near 0 so small terms stay visible, log for the big early spike
-    ax.set_yticks([-300, -100, -30, -10, -3, 0, 3, 10, 30])
-    ax.yaxis.set_major_formatter(lambda v, _: f"{v:g}")
-    ax.yaxis.set_minor_locator(matplotlib.ticker.NullLocator())
-    ax.text(0.99, 0.03, "symlog scale", transform=ax.transAxes, ha="right", color=MUTED, fontsize=8)
-    legend(ax, ncol=4)
-
-    ax = ax_(2, 2)
-    ax.set_title("Loss and TD error")
-    if have("loss", "td_error"):
-        line(ax, x, d["loss"], COLORS[3], "loss")
-        line(ax, x, d["td_error"], COLORS[1], "TD error")
-        ax.legend(loc="upper right", fontsize=8.5, labelcolor=MUTED, handlelength=1.2)
-
-    # ---- row 3: what the agent does
-    ax = ax_(3, 0)
-    ax.set_title("What it does (% of actions)")
-    ax.stackplot(x, [d["a_" + a] for a in ACTIONS], labels=ACTIONS, colors=COLORS, alpha=0.9, lw=0)
-    ax.set_ylim(0, 100)
-    legend(ax, ncol=4)
-    section(fig, ax, "HOW IT PLAYS (while training)", MUTED)
-
-    ax = ax_(3, 1)
-    ax.set_title("Action diversity (entropy)")
-    line(ax, x, entropy(d), COLORS[4], "entropy")
-    ax.set_ylim(0, 1.02)
-    ax.text(0.99, 0.04, "1 = all actions equally, 0 = one action only", transform=ax.transAxes, ha="right", color=MUTED, fontsize=8)
-
-    ax = ax_(3, 2)
-    ax.set_title("Board quality")
-    for k, c in zip(("holes", "height", "bumpiness"), COLORS[2:]):
-        line(ax, x, d[k], c, k)
-    legend(ax, ncol=3)
-
-    # ---- row 4: board snapshots, the last board before a game over, spread evenly over the run (oldest left)
-    cells = gs[4, :].subgridspec(1, 12, wspace=0.12)
-    if len(boards) > 12:
-        boards = [boards[i] for i in np.linspace(0, len(boards) - 1, 12).round().astype(int)]
-    for j in range(12):
-        ax = fig.add_subplot(cells[j])
-        ax.grid(False)
-        ax.set_xticks([])
-        ax.set_yticks([])
-        for sp in ax.spines.values():
-            sp.set_visible(False)
-        if j < len(boards):
-            b = boards[j]
-            ax.imshow(np.array(b["board"]), cmap=BOARD_CMAP, vmin=0, vmax=7, aspect="equal")
-            ax.set_title(f"{b['step'] / 1000:g}k", fontsize=9, color=MUTED, pad=4)
-        if j == 0:
-            section(fig, ax, "LAST BOARD BEFORE A GAME OVER (while training), oldest left", MUTED)
-
-    for ax in fig.axes:
-        if ax.get_xlim()[1] > 1000:
-            ax.xaxis.set_major_formatter(lambda v, _: f"{v / 1000:g}k" if v else "0")
-            ax.set_xlim(x.min(), x.max() if len(x) > 1 else x.min() + 1)
-            ax.tick_params(length=0)
+def write_data(run_dir, now=None):
+    """Turn the run's files into <run>/data.js (atomically: the page never reads half a file)."""
+    cfg_file = runs.path(run_dir, runs.CONFIG)
+    data = dashboard_data(load(runs.path(run_dir, runs.LOG)), runs.read_jsonl(runs.path(run_dir, runs.BOARDS)),
+                          runs.read_jsonl(runs.path(run_dir, runs.GREEDY)), runs.read_json(cfg_file) if os.path.exists(cfg_file) else {},
+                          previous_runs(run_dir), now)
+    out = runs.path(run_dir, DATA)
+    with open(out + ".tmp", "w") as f:
+        f.write("window.TETRIS_DATA = " + json.dumps(data) + ";\n")
+    os.replace(out + ".tmp", out)
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("run", nargs="?", help="run folder name or path under runs/ (default: latest)")
-    ap.add_argument("--follow", action="store_true", help="keep training.png in the run folder up to date while training runs")
-    ap.add_argument("--save", help="write one PNG and exit")
+    ap.add_argument("--follow", action="store_true", help="keep data.js up to date while training runs")
     args = ap.parse_args()
     run_dir = runs.resolve(args.run)
-    log, boards = runs.path(run_dir, runs.LOG), runs.path(run_dir, runs.BOARDS)
-    png, html = runs.path(run_dir, "training.png"), runs.path(run_dir, "training.html")
-    fig = plt.figure(figsize=(16, 16.5))
-    greedy_file = runs.path(run_dir, runs.GREEDY)
-    config = lambda: runs.read_json(runs.path(run_dir, runs.CONFIG)) if os.path.exists(runs.path(run_dir, runs.CONFIG)) else {}
-
-    if not args.follow:
-        draw(fig, load(log), runs.read_jsonl(boards), runs.read_jsonl(greedy_file), config())
-        out = args.save or png
-        fig.savefig(out, dpi=110)
-        print("wrote", out)
-        return
-
+    log = runs.path(run_dir, runs.LOG)
+    html = runs.path(run_dir, "training.html")
     with open(html, "w") as f:
-        f.write('<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="5"><title>Training</title>'
-                f'<body style="margin:0;background:{BG};display:flex;justify-content:center">'
-                '<img src="training.png" style="max-width:100%;max-height:100vh;object-fit:contain">')
-    print(f"open  file://{html}  in a browser (reloads every 5 s). Ctrl-C to stop.", flush=True)
+        f.write(page_html())
+    print(f"open  file://{html}  in a browser" + (" (it re-reads the data every 15 s). Ctrl-C to stop." if args.follow else ""), flush=True)
+    if not args.follow:
+        write_data(run_dir)
+        return
     seen = None
+    size = lambda name: os.path.getsize(runs.path(run_dir, name)) if os.path.exists(runs.path(run_dir, name)) else 0
     try:
         while True:
-            if os.path.exists(log) and os.path.getsize(log) > 0:
-                stamp = (os.stat(log).st_mtime_ns, os.path.getsize(greedy_file) if os.path.exists(greedy_file) else 0)
-                if stamp != seen:  # redraw only when training wrote a new row
-                    seen = stamp
-                    d = load(log)
-                    if len(d["step"]):
-                        draw(fig, d, runs.read_jsonl(boards), runs.read_jsonl(greedy_file), config())
-                        fig.savefig(png + ".tmp.png", dpi=100)
-                        os.replace(png + ".tmp.png", png)  # atomic: the browser never sees a half-written image
-            time.sleep(5)
+            stamp = (os.stat(log).st_mtime_ns if os.path.exists(log) else 0, size(runs.GREEDY))
+            if stamp != seen and stamp[0]:
+                seen = stamp
+                if len(load(log)["step"]):
+                    write_data(run_dir)
+            time.sleep(MIN_REDRAW)
     except KeyboardInterrupt:
         pass
 

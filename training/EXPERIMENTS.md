@@ -160,3 +160,11 @@ For reference, run 3 `check` (lr 1e-3, target 500, death 1): its best checkpoint
   "update-to-data ratio" of 2-4) usually makes DQN learn faster per environment step, at the cost of slower wall time.
 - **Longer training** (1M steps).
 - **CNN** over the board instead of the flat MLP.
+
+## Tooling note: dashboard v2
+
+The dashboard now shows the greedy test's own diagnostics (action mix, frames per piece, holes/height/bumpiness at game over, and up to 8
+game-over boards with holes marked) next to the curves, and a learning/plateau verdict (OLS slope over the last 6 greedy tests, 2 standard-error rule).
+`greedy_eval.jsonl` gains those fields (boards included) and a final-model record at the last step; runs started earlier lack them (the dashboard falls back to the training log). No change to training itself.
+
+The dashboard is now an interactive HTML page (uPlot, MIT, vendored in `training/web/`) instead of a matplotlib PNG: the charts resize with the window, show values on hover and zoom; clicking a test shows its game-over boards.

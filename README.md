@@ -8,7 +8,7 @@ A fast Tetris game (10 wide, 20 high) written in Rust, plus a Python program tha
 make sync                             # once: set up Python and build the Rust game
 make play                             # play it yourself in the terminal (arrows move, space drops, q quits)
 make train NAME=first                 # train an agent; results go to runs/<time>-first/
-make plot                             # in a second terminal: live charts, open the training.html it prints
+make plot                             # in a second terminal: interactive live dashboard, open the training.html it prints
 make eval                             # test the trained agent
 make watch AGENT=training.agent:act   # watch it play
 ```

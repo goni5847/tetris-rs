@@ -46,7 +46,13 @@ def append_row(path, row):
         f.write(",".join(f"{v:.4f}" if isinstance(v, float) else str(v) for v in row.values()) + "\n")
 
 
-GREEDY_KEYS = ("lines", "frames", "lines_per_game", "lines_sem", "pieces_per_game", "score_mean", "score_sem", "frames_per_piece_median", "games_ended")
+GREEDY_KEYS = ("lines", "frames", "lines_per_game", "lines_sem", "pieces_per_game", "score_mean", "score_sem", "frames_per_piece_median", "games_ended",
+               "frames_per_piece_mean", "slow_pieces_pct", "actions_pct", "end_holes", "end_height", "end_bumpiness", "end_boards")
+
+
+def compact(g):
+    """A greedy test without its boards: for the printout and config.json, where boards are noise. greedy_eval.jsonl keeps them."""
+    return {k: v for k, v in g.items() if k != "end_boards"}
 
 
 def greedy_check(model, cfg):
@@ -62,7 +68,7 @@ def keep_best(model, g, step, best, run_dir):
     """Keep the model with the most lines cleared in its greedy test as best.keras (lines per frame, so it needs no finished games)."""
     if g["lines"] > best.get("lines", -1):
         best.clear()
-        best.update(step=step, **g)
+        best.update(step=step, **compact(g))
         model.save(runs.path(run_dir, runs.BEST))
         print(f"  new best model: step {step}, {g['lines']} lines in {g['frames']} frames", flush=True)
 
@@ -160,7 +166,7 @@ def train(cfg):
             model.save(runs.path(run_dir, f"{runs.CHECKPOINTS}/step_{t:08d}.keras"))
             with open(runs.path(run_dir, runs.GREEDY), "a") as f:
                 f.write(json.dumps({"step": t, "eps": eps, **g}) + "\n")
-            print(f"\n  GREEDY TEST at step {t}: " + "  ".join(f"{k} {v}" for k, v in g.items()), flush=True)
+            print(f"\n  GREEDY TEST at step {t}: " + "  ".join(f"{k} {v}" for k, v in compact(g).items() if k != "actions_pct"), flush=True)
             keep_best(model, g, t, best, run_dir)
         if t % cfg.log_every == 0 and t:
             row = log(t, eps, window, win_actions, win_stats, scores, game_lines, surf, learn)
@@ -175,9 +181,11 @@ def train(cfg):
     # The model in memory, and the file we just wrote, must play the same: record both next to the training stats.
     in_memory, from_disk = greedy_check(model, cfg), greedy_check(load(run_dir, "final"), cfg)
     keep_best(model, in_memory, cfg.steps, best, run_dir)  # the last model competes too; best.keras always exists
-    print("final greedy test, model in memory:", in_memory, "\nfinal greedy test, model.keras reloaded:", from_disk, flush=True)
+    with open(runs.path(run_dir, runs.GREEDY), "a") as f:  # the last model is a point on the greedy curve too
+        f.write(json.dumps({"step": cfg.steps, "eps": eps, **in_memory}) + "\n")
+    print("final greedy test, model in memory:", compact(in_memory), "\nfinal greedy test, model.keras reloaded:", compact(from_disk), flush=True)
     print("best model (best.keras):", best, flush=True)
-    meta.update(finished=time.strftime("%Y-%m-%d %H:%M:%S"), final=row, final_greedy={"in_memory": in_memory, "reloaded": from_disk}, best=best)
+    meta.update(finished=time.strftime("%Y-%m-%d %H:%M:%S"), final=row, final_greedy={"in_memory": compact(in_memory), "reloaded": compact(from_disk)}, best=best)
     runs.write_json(runs.path(run_dir, runs.CONFIG), meta)
     print("saved", model_path)
     return run_dir

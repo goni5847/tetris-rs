@@ -41,14 +41,13 @@ All sizes are settings you can change (below). Each term is logged separately, s
 | change a setting | `make train ARGS="--gamma 0.995 --time 0.02"` (all settings: `python -m training.train --help`; the learning rate now defaults to 3e-4, see `EXPERIMENTS.md`) |
 | watch training live | `make plot` (second terminal), open the `training.html` it prints |
 
-**Reading the plot.** The top row (red) is *the model*: the greedy test (no random actions, the same test `make eval` runs) every
-`--eval-every` steps (default 25000). Dots are the tests, bars are ±1 standard error, the gold star is the best model (`best.keras`),
-and the grey line is what the training log says for comparison. The headline shows the best model's numbers. The rows below it
-are what happens *while training* (exploring, weights changing): useful for debugging, but they look better than the model really is.
-| test a model | `make eval` (latest run) or `make eval RUN=<folder>` |
-| compare runs | `make runs` |
-| results table for the paper | `make report` (add `ARGS="--retest --csv results.csv"` to re-test on fresh seeds and write a CSV) |
-| watch a model play | `make watch AGENT=training.agent:act RUN=<folder>` |
+**Reading the dashboard** (one interactive page, top to bottom: charts fill the window, hover shows exact values, drag zooms, double-click resets, a click on a chart or a board shows that test's games. It is plain HTML + uPlot, vendored in `training/web/`, so it works offline. `make plot` only writes a small `data.js` from the run's files and the browser re-reads it every 15 s: nothing is drawn in Python, so it does not slow training):
+the headline gives the best model, the latest test and a verdict (LEARNING / PLATEAU / GETTING WORSE, from a straight-line fit to the last 6 greedy
+tests, flagged when the slope is more than 2 standard errors); *THE MODEL* (red) is the greedy test (no random actions, the same test `make eval` runs):
+lines and score per game and lines per 1000 frames, with ±1 standard error, the gold star = best model, grey = training log, thin lines = earlier runs;
+*WHAT THE MODEL DOES*: its action mix, speed (frames per piece) and holes / height / bumpiness at game over; *THE MODEL'S BOARDS*: how its games end,
+holes in red; *WHILE TRAINING* (grey, exploring, so optimistic): reward, reward by term, Q-value, loss. Runs that did not record the details
+(made before this) show the training log in those panels, labelled as such.
 
 Every training run gets its own folder, `runs/<time>[-name]/`, and `runs/latest` points at the newest:
 
