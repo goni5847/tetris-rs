@@ -13,7 +13,7 @@ Columns:
   worst drop    largest fall of lines/1k fr between two consecutive greedy tests in the second half of training: how unstable
                 the run was (a steadily improving run has a small one; 0 = it never got worse)
 
-Without --retest the numbers are the tests training itself ran (seed 777, the same test that picked best.keras, so the best
+Without --retest the numbers are the tests training itself ran (the selection seed, the same test that picked best.keras, so the best
 model's score is slightly optimistic). With --retest both models are played on fresh seeds (default 1 2 3), which is the fair
 comparison. Results are cached in <run>/retest.json, so repeating a report costs nothing.
 """
@@ -48,11 +48,8 @@ def changes(cfg):
 
 def summary(g, cfg):
     """(lines per 1000 frames, lines per game, pieces per game, score) of one greedy test record; None where unknown."""
-    if not g:
-        return (None,) * 4
-    frames = g.get("frames") or cfg.get("eval_steps", 3000) * cfg.get("n_envs", 64)  # records from before `frames` was stored
-    lines = g["lines"] if "lines" in g else (g.get("lines_per_game") or 0) * g.get("games_ended", 0)
-    return 1000 * lines / frames, g.get("lines_per_game"), g.get("pieces_per_game"), g.get("score_mean")
+    s = runs.greedy_stats(g, cfg)
+    return s["rate"], s["lpg"], s["ppg"], s["score"]
 
 
 def worst_drop(run_dir, cfg):
@@ -116,7 +113,7 @@ def main():
         sys.exit("no runs found: `make train`")
 
     where = (f"fresh seeds {args.seeds}, {args.steps} frames each, 64 boards" if args.retest
-             else "the greedy tests training ran itself (seed 777; the best model was picked on this test)")
+             else f"the greedy tests training ran itself (seed {runs.SELECT_SEED}; the best model was picked on this test)")
     print(f"Greedy results (no random actions); numbers from {where}.\n")
     print("| " + " | ".join(COLUMNS) + " |")
     print("|" + "---|" * len(COLUMNS))

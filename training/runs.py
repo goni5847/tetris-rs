@@ -56,8 +56,26 @@ def git_state():
         return {"commit": None, "dirty": None}
 
 
+SELECT_SEED = 777  # boards of the greedy tests during training; differs from `make eval`'s seed 123, so the model picked here is not tuned to that test
+
+
 def path(run_dir, name):
     return os.path.join(run_dir, name)
+
+
+def greedy_stats(g, cfg):
+    """One greedy-test record (a `greedy_eval.jsonl` line or the `best` entry of config.json) -> dict of what the tables and
+    plot show: rate = lines per 1000 frames, lpg = lines per game, ppg = pieces per game, score, and `*_sem` standard errors.
+    None where unknown. This is the only place that knows the older record format (no `lines`, `frames` or `*_sem`)."""
+    if not g:
+        return dict.fromkeys(("rate", "rate_sem", "lpg", "lpg_sem", "ppg", "score", "score_sem"))
+    frames = g.get("frames") or cfg.get("eval_steps", 3000) * cfg.get("n_envs", 64)
+    lines = g["lines"] if "lines" in g else (g.get("lines_per_game") or 0) * g.get("games_ended", 0)
+    rate, lpg, lpg_sem = 1000 * lines / frames, g.get("lines_per_game"), g.get("lines_sem")
+    # games are what vary, so the rate gets the same relative error as lines per game; without it, the counting error
+    rate_sem = rate * lpg_sem / lpg if lpg and lpg_sem is not None else 1000 * lines ** 0.5 / frames
+    return {"rate": rate, "rate_sem": rate_sem, "lpg": lpg, "lpg_sem": lpg_sem, "ppg": g.get("pieces_per_game"),
+            "score": g.get("score_mean"), "score_sem": g.get("score_sem")}
 
 
 def model_file(run_dir, which="best"):
@@ -110,13 +128,13 @@ def list_runs():
         b = c.get("best") or {}
         e = last_eval(p) or {}
         mark = "*" if os.path.realpath(p) == latest else " "
-        rate = f"{1000 * b['lines'] / b['frames']:.2f}" if b.get("frames") else "-"
+        rate = f"{runs_rate:.2f}" if (runs_rate := greedy_stats(b, c)["rate"]) is not None else "-"
         shown = lambda v: "-" if v is None else v  # None: no game finished during that test
         best = {"at": f"{b['step'] // 1000}k" if b.get("step") else "-", "rate": rate, "lpg": shown(b.get("lines_per_game")),
                 "ppg": shown(b.get("pieces_per_game")), "ev": shown(e.get("lines_per_game"))}
         print(f"{mark}{n:35} {c.get('steps', '?'):>8} {c.get('lr', '?'):>7} {c.get('target_every', '?'):>5} {c.get('death', '?'):>5} {c.get('holes', '?'):>5} | "
               f"{best['at']:>8} {best['rate']:>11} {best['lpg']:>10} {best['ppg']:>11} | {best['ev']:>15}")
-    print("* = latest.  best = greedy test during training of the model kept as best.keras (seed 777); '-' = run made before that existed.")
+    print(f"* = latest.  best = greedy test during training of the model kept as best.keras (seed {SELECT_SEED}); '-' = run made before that existed.")
     print("Full tables for the paper: make report")
 
 

@@ -100,12 +100,20 @@ def test_old_runs_without_best_fall_back_to_the_final_model():
 
 def test_greedy_series_reads_old_and_new_records():
     from training.plot import greedy_series
-    new = {"step": 10, "lines": 30, "frames": 6000, "score_mean": 50.0}
-    old = {"step": 20, "lines_per_game": 1.5, "games_ended": 40, "score_mean": None}  # before `lines` / `frames` were stored
-    xs, rate, score = greedy_series([new, old], {"eval_steps": 3000, "n_envs": 64})
-    assert list(xs) == [10, 20]
-    assert np.isclose(rate[0], 5.0) and np.isclose(rate[1], 1000 * 60 / (3000 * 64))
-    assert score[0] == 50.0 and np.isnan(score[1])
+    new = {"step": 10, "lines": 30, "frames": 6000, "lines_per_game": 2.0, "lines_sem": 0.2, "score_mean": 50.0, "score_sem": 5.0}
+    old = {"step": 20, "lines_per_game": 1.5, "games_ended": 40, "score_mean": None}  # before `lines`, `frames` and `*_sem` were stored
+    g = greedy_series([new, old], {"eval_steps": 3000, "n_envs": 64})
+    assert list(g["step"]) == [10, 20]
+    assert np.isclose(g["rate"][0], 5.0) and np.isclose(g["rate"][1], 1000 * 60 / (3000 * 64))
+    assert np.isclose(g["rate_sem"][0], 5.0 * 0.2 / 2.0)  # same relative error as lines per game
+    assert np.isclose(g["rate_sem"][1], 1000 * np.sqrt(60) / (3000 * 64))  # no per-game error stored: counting error
+    assert g["score"][0] == 50.0 and np.isnan(g["score"][1]) and np.isnan(g["lpg_sem"][1]) and g["score_sem"][0] == 5.0
+
+
+def test_evaluate_reports_standard_errors():
+    r = evaluate(build_model(), 800, 123, eps=1.0)  # random actions end many games quickly, so there is something to average
+    assert r["games_ended"] > 1 and r["score_sem"] is not None and r["lines_sem"] is not None
+    assert r["score_sem"] >= 0 and r["lines_sem"] >= 0
 
 
 def test_plot_draws_with_and_without_greedy_tests():

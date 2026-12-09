@@ -26,6 +26,7 @@ import tetris
 
 from . import config
 from . import runs
+from .runs import SELECT_SEED  # noqa: F401  (re-exported: tests import it from here)
 from .features import ACTION_NAMES, INPUT_DIM, encode, surface
 from .evaluate import evaluate
 from .model import build_model, load
@@ -45,8 +46,7 @@ def append_row(path, row):
         f.write(",".join(f"{v:.4f}" if isinstance(v, float) else str(v) for v in row.values()) + "\n")
 
 
-GREEDY_KEYS = ("lines", "frames", "lines_per_game", "pieces_per_game", "score_mean", "frames_per_piece_median", "games_ended")
-SELECT_SEED = 777  # boards of the greedy tests; differs from `make eval`'s seed 123, so the model picked here is not tuned to that test
+GREEDY_KEYS = ("lines", "frames", "lines_per_game", "lines_sem", "pieces_per_game", "score_mean", "score_sem", "frames_per_piece_median", "games_ended")
 
 
 def greedy_check(model, cfg):

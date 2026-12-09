@@ -40,6 +40,11 @@ All sizes are settings you can change (below). Each term is logged separately, s
 | train | `make train NAME=myrun STEPS=500000` |
 | change a setting | `make train ARGS="--gamma 0.995 --time 0.02"` (all settings: `python -m training.train --help`; the learning rate now defaults to 3e-4, see `EXPERIMENTS.md`) |
 | watch training live | `make plot` (second terminal), open the `training.html` it prints |
+
+**Reading the plot.** The top row (red) is *the model*: the greedy test (no random actions, the same test `make eval` runs) every
+`--eval-every` steps (default 25000). Dots are the tests, bars are ±1 standard error, the gold star is the best model (`best.keras`),
+and the grey line is what the training log says for comparison. The headline shows the best model's numbers. The rows below it
+are what happens *while training* (exploring, weights changing): useful for debugging, but they look better than the model really is.
 | test a model | `make eval` (latest run) or `make eval RUN=<folder>` |
 | compare runs | `make runs` |
 | results table for the paper | `make report` (add `ARGS="--retest --csv results.csv"` to re-test on fresh seeds and write a CSV) |
