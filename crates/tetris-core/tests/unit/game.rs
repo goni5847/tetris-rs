@@ -59,15 +59,6 @@ fn ghost_is_where_a_hard_drop_lands() {
 }
 
 #[test]
-fn write_ghost_matches_ghost_mask() {
-    let mut g = game_with(T);
-    g.step(Action::Right);
-    let mut buf = vec![0u8; H * W];
-    g.write_ghost(&mut buf);
-    assert_eq!(buf.as_slice(), g.ghost_mask().as_flattened());
-}
-
-#[test]
 fn walls_stop_movement() {
     let mut g = game_with(O);
     for _ in 0..20 {
@@ -268,4 +259,117 @@ fn alternating_rotations_cannot_hold_a_piece_in_the_air() {
         }
         assert!(locked, "piece kind {kind} never locked");
     }
+}
+
+// ---- placements: the piece is put somewhere in one go, through the same frames a player would use
+
+fn legal_count(g: &Game) -> usize {
+    g.legal_placements().iter().filter(|&&l| l).count()
+}
+
+#[test]
+fn distinct_rotations_per_piece() {
+    let distinct = |k: u8| (0..4).filter(|&r| piece::is_distinct_rotation(k, r)).count();
+    assert_eq!([I, O, T, S, Z, J, L].map(distinct), [2, 1, 4, 2, 2, 4, 4]);
+}
+
+#[test]
+fn on_an_empty_slow_board_every_column_and_distinct_rotation_is_legal() {
+    // width of each distinct shape = columns it can start in: O 9 | I flat 7, upright 10 | S, Z flat 8, upright 9 | T J L flat 8, upright 9 (x2)
+    let expected = [(O, 9), (I, 7 + 10), (S, 8 + 9), (Z, 8 + 9), (T, 2 * 8 + 2 * 9), (J, 2 * 8 + 2 * 9), (L, 2 * 8 + 2 * 9)];
+    for (kind, count) in expected {
+        assert_eq!(legal_count(&game_with(kind)), count, "piece {}", piece::NAMES[kind as usize]);
+    }
+}
+
+#[test]
+fn legal_placements_agree_with_plan_everywhere() {
+    for (seed, gravity) in [(1, 30), (2, 4), (3, 1)] {
+        let mut g = Game::with_gravity(seed, gravity);
+        for _ in 0..300 {
+            let legal = g.legal_placements();
+            let mut reachable = Vec::new();
+            for a in 0..NUM_PLACEMENTS {
+                let (rot, col) = split_placement(a);
+                assert_eq!(legal[a], g.plan(rot, col).is_some(), "seed {seed} gravity {gravity} placement {a}");
+                if legal[a] {
+                    reachable.push((rot, col));
+                }
+            }
+            assert!(!reachable.is_empty(), "a running game always has a placement");
+            let (rot, col) = reachable[(g.pieces as usize * 7) % reachable.len()];
+            g.place(rot, col).unwrap();
+            if g.done {
+                g.reset(seed + g.pieces as u64);
+            }
+        }
+    }
+}
+
+#[test]
+fn place_equals_playing_the_planned_frames() {
+    let mut a = Game::new(7);
+    let mut b = a.clone();
+    let plan = a.plan(1, 2).expect("legal on an empty board");
+    assert_eq!(plan.last(), Some(&Action::HardDrop));
+    let (info, frames) = a.place(1, 2).unwrap();
+    let mut last = StepInfo::default();
+    for action in &plan {
+        last = b.step(*action);
+    }
+    assert_eq!((info, frames), (last, plan.len() as u32));
+    assert_eq!(a.board(), b.board());
+    assert_eq!((a.current(), a.next(), a.pieces), (b.current(), b.next(), b.pieces));
+    assert!(info.locked);
+}
+
+#[test]
+fn the_piece_ends_up_in_the_asked_rotation_and_column() {
+    for kind in 0..KINDS as u8 {
+        let g = game_with(kind);
+        for (rot, col) in (0..NUM_PLACEMENTS).map(split_placement) {
+            let Some((ready, _)) = g.approach(rot, col) else { continue };
+            assert_eq!((ready.cur.rot, ready.left_col()), (rot, col as i8), "piece {} rot {rot} col {col}", piece::NAMES[kind as usize]);
+        }
+    }
+}
+
+#[test]
+fn illegal_placements_change_nothing() {
+    let mut g = game_with(O);
+    let before = g.board();
+    assert!(g.place(0, 9).is_none(), "the O is two wide: it cannot start in the last column");
+    assert!(g.place(1, 4).is_none(), "its other rotation states repeat the first");
+    assert!(g.place(4, 0).is_none() && g.place(0, 10).is_none(), "out of range");
+    assert_eq!((g.board(), g.pieces), (before, 1));
+}
+
+#[test]
+fn a_fast_piece_cannot_get_far_before_it_lands() {
+    // The stack starts at row 5 with a gap in column 0 (so no line clears). At one row per frame the piece locks in its third
+    // frame: it can slide two columns, not three.
+    let build = |gravity| {
+        let mut g = Game::with_gravity(1, gravity);
+        g.cur = spawn(T);
+        for row in 5..ROWS {
+            fill_row(&mut g, row, &[0]);
+        }
+        g
+    };
+    let (slow, fast) = (build(30), build(1));
+    assert!(slow.plan(0, 0).is_some(), "slow gravity: all the way left is fine");
+    assert!(fast.plan(0, 0).is_none() && fast.plan(0, 6).is_none(), "fast gravity: the piece lands first");
+    assert!(fast.plan(0, 1).is_some() && fast.plan(0, 5).is_some(), "two columns away is still in time");
+    assert!(fast.plan(0, 3).is_some(), "the spawn column itself always works");
+    assert!(legal_count(&fast) < legal_count(&slow));
+}
+
+#[test]
+fn a_blocked_rotation_or_move_is_not_a_placement() {
+    // a vertical wall of locked cells right of the spawn column: the piece cannot slide through it
+    let mut g = game_with(O);
+    for row in 0..ROWS {
+        g.grid[row][7] = 1;
+    }
+    assert!(g.plan(0, 5).is_some() && g.plan(0, 6).is_none() && g.plan(0, 8).is_none());
 }

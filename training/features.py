@@ -4,16 +4,33 @@ import tetris
 
 H, W = tetris.HEIGHT, tetris.WIDTH
 N_KINDS = len(tetris.PIECE_NAMES)
-INPUT_DIM = H * W * 3 + N_KINDS  # locked cells, falling piece, ghost (landing spot), one-hot next piece
-ACTION_NAMES = ["noop", "left", "right", "rot_cw", "rot_ccw", "soft", "hard"]  # in the order of tetris.NOOP .. tetris.HARD_DROP
+INPUT_DIM = H * W + 2 * N_KINDS + 1  # locked cells, one-hot falling piece, one-hot next piece, gravity speed
 _EYE = np.eye(N_KINDS, dtype=np.float32)
 
 
 def encode(obs):
-    """Observation dict -> (n, INPUT_DIM) float32: locked cells, falling piece, ghost, one-hot next piece."""
+    """Observation dict -> (n, INPUT_DIM) float32: locked cells, one-hot falling piece, one-hot next piece, speed (rows per frame, 0.03..1).
+
+    The falling piece is not drawn: the agent picks where it goes, so only which piece it is matters."""
     n = len(obs["next"])
-    planes = [(obs[k] > 0).reshape(n, -1) for k in ("board", "piece", "ghost")]
-    return np.concatenate([*planes, _EYE[obs["next"]]], axis=1)  # bool planes + float32 one-hot -> float32
+    board = (obs["board"] > 0).reshape(n, -1)
+    return np.concatenate([board, _EYE[obs["current"]], _EYE[obs["next"]], obs["speed"][:, None]], axis=1).astype(np.float32)
+
+
+def legal_only(q, mask):
+    """Q-values with -inf wherever the placement is not legal, so no argmax or max ever picks it."""
+    return np.where(mask, q, -np.inf)
+
+
+def random_legal(mask, rng):
+    """One uniformly random legal placement per row of `mask` (n, 40)."""
+    return np.argmax(legal_only(rng.random(mask.shape), mask), axis=1)
+
+
+def placement_share(counts):
+    """Counts per placement (40,) -> (percent per rotation (4,), percent per leftmost column (10,)); placement = rotation * 10 + column."""
+    share = 100 * np.asarray(counts, float).reshape(4, W) / max(np.sum(counts), 1)
+    return share.sum(axis=1), share.sum(axis=0)
 
 
 def surface(filled):

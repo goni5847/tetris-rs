@@ -39,7 +39,7 @@ bench: develop  ## measure how many game steps per second the environment runs (
 
 # ---- training --------------------------------------------------------------------------------------------------------
 # Each run gets its own folder runs/<timestamp>[-NAME]/ and runs/latest points at it. Every setting is a flag:
-#   make train NAME=ghost STEPS=500000 ARGS="--gamma 0.995 --time 0.02"      (all flags: python -m training.train --help)
+#   make train NAME=placing STEPS=200000 ARGS="--gamma 0.995 --death 5"      (all flags: python -m training.train --help)
 train: develop  ## train an agent; saves model, log and settings in a new runs/ folder
 	uv run --no-sync --with keras --with jax python -m training.train $(if $(NAME),--name $(NAME)) $(if $(STEPS),--steps $(STEPS)) $(ARGS)
 

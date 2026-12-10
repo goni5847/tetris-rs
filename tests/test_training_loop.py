@@ -37,6 +37,7 @@ def test_training_writes_everything_and_the_saved_model_is_the_trained_one():
     greedy = runs.read_jsonl(runs.path(run_dir, runs.GREEDY))
     assert [g["step"] for g in greedy] == [150, 300]  # the final test closes the curve
     assert set(GREEDY_KEYS) <= set(greedy[0])
+    assert runs.is_placement(runs.read_json(runs.path(run_dir, runs.CONFIG)))
 
     # The model in memory at the end and the file saved from it play identically (same boards, same seed).
     final = runs.read_json(runs.path(run_dir, runs.CONFIG))["final_greedy"]
@@ -57,10 +58,9 @@ def test_evaluate_is_deterministic_and_eps_zero_is_pure_greedy():
     a = evaluate(model, 80, 123)
     assert a == evaluate(model, 80, 123, eps=0.0)  # default is eps 0
     assert a["eps"] == 0.0
-    b = evaluate(model, 80, 123, eps=1.0)  # every action random: a different player, and it says so
-    assert b["eps"] == 1.0 and b["actions_pct"] != a["actions_pct"]
-    # with eps 1 the actions are uniform: no action is far from 100/7 % over 80 frames x 64 boards
-    assert all(abs(v - 100 / 7) < 3 for v in b["actions_pct"].values()), b["actions_pct"]
+    b = evaluate(model, 80, 123, eps=1.0)  # every placement random (among the legal ones): a different player, and it says so
+    assert b["eps"] == 1.0 and b["column_pct"] != a["column_pct"]
+    assert all(v > 0 for v in b["column_pct"]) and abs(sum(b["column_pct"]) - 100) < 0.2 and abs(sum(b["rotation_pct"]) - 100) < 0.2
 
 
 def test_checkpoint_is_a_loadable_model_that_differs_from_the_final_one():
@@ -100,16 +100,19 @@ def test_old_runs_without_best_fall_back_to_the_final_model():
     assert runs.model_file(d) == runs.path(d, runs.MODEL)
 
 
-def test_greedy_series_reads_old_and_new_records():
+def test_greedy_series_reads_placement_and_older_records():
     from training.plot import greedy_series
-    new = {"step": 10, "lines": 30, "frames": 6000, "lines_per_game": 2.0, "lines_sem": 0.2, "score_mean": 50.0, "score_sem": 5.0}
-    old = {"step": 20, "lines_per_game": 1.5, "games_ended": 40, "score_mean": None}  # before `lines`, `frames` and `*_sem` were stored
-    g = greedy_series([new, old], {"eval_steps": 3000, "n_envs": 64})
+    new = {"step": 10, "lines": 30, "pieces": 6000, "lines_per_game": 2.0, "lines_sem": 0.2, "score_mean": 50.0, "score_sem": 5.0,
+           "rotation_pct": [40, 30, 20, 10], "column_pct": [10] * 10, "frames_per_placement_median": 3.0}
+    old = {"step": 20, "lines": 60, "frames": 6000, "lines_per_game": 1.5, "score_mean": None}  # a per-frame run: no sem, no details
+    g = greedy_series([new, old], {})
     assert list(g["step"]) == [10, 20]
-    assert np.isclose(g["rate"][0], 5.0) and np.isclose(g["rate"][1], 1000 * 60 / (3000 * 64))
+    assert np.isclose(g["rate"][0], 5.0) and np.isclose(g["rate"][1], 10.0)
     assert np.isclose(g["rate_sem"][0], 5.0 * 0.2 / 2.0)  # same relative error as lines per game
-    assert np.isclose(g["rate_sem"][1], 1000 * np.sqrt(60) / (3000 * 64))  # no per-game error stored: counting error
+    assert np.isclose(g["rate_sem"][1], 1000 * np.sqrt(60) / 6000)  # no per-game error stored: counting error
     assert g["score"][0] == 50.0 and np.isnan(g["score"][1]) and np.isnan(g["lpg_sem"][1]) and g["score_sem"][0] == 5.0
+    assert g["rot"].shape == (4, 2) and g["col"].shape == (10, 2)
+    assert list(g["rot"][:, 0]) == [40, 30, 20, 10] and np.isnan(g["rot"][:, 1]).all() and g["fpl_median"][0] == 3.0
 
 
 def test_evaluate_reports_standard_errors():
@@ -127,6 +130,7 @@ def test_dashboard_data_with_and_without_greedy_tests():
     for greedy in (runs.read_jsonl(runs.path(run_dir, runs.GREEDY)), []):
         data = plot.dashboard_data(d, [], greedy, cfg)
         _json.dumps(data, allow_nan=False)  # the page parses it as JavaScript: nan / inf must have become null
+        assert len(data["g"]["rot"]) == 4 and len(data["g"]["col"]) == 10
         assert len(data["g"]["step"]) == len(greedy) and len(data["log"]["step"]) == len(d["step"])
 
 
@@ -135,13 +139,21 @@ def test_report_row_and_the_retest_cache():
     from training import report
     run_dir, cfg = tiny_run()
     plain = report.row(run_dir, argparse.Namespace(retest=False))
-    assert plain["run"] == os.path.basename(run_dir) and plain["best lines/1k fr"] is not None and plain["final lines/1k fr"] is not None
+    assert plain["run"] == os.path.basename(run_dir) and plain["best lines/1k"] is not None and plain["final lines/1k"] is not None
+    assert plain["per"] == "pieces"
     args = argparse.Namespace(retest=True, seeds=[1, 2], steps=40)
     first = report.row(run_dir, args)
     cached = runs.read_json(runs.path(run_dir, "retest.json"))
     assert set(cached) == {"best|1,2|40", "final|1,2|40"}
     assert report.row(run_dir, args) == first  # second call reads the cache and gives the same table row
-    assert first["final lines/1k fr"] == 1000 * cached["final|1,2|40"]["lines"] / cached["final|1,2|40"]["frames"]
+    assert first["final lines/1k"] == 1000 * cached["final|1,2|40"]["lines"] / cached["final|1,2|40"]["pieces"]
+
+
+def test_a_per_frame_run_is_not_retested():
+    from training import report
+    d = tempfile.mkdtemp()
+    runs.write_json(runs.path(d, runs.CONFIG), {"steps": 10})  # no "mode": made before placements
+    assert not runs.is_placement(runs.read_json(runs.path(d, runs.CONFIG))) and report.retest(d, "final", [1], 10) is None
 
 
 def test_runs_listing_shows_the_best_models_test():
@@ -177,7 +189,7 @@ def test_evaluate_reports_how_games_end():
     assert r["games_ended"] > 0 and r["end_holes"] is not None and r["end_height"] > 0
     assert 1 <= len(r["end_boards"]) <= 3
     b = r["end_boards"][-1]
-    assert np.array(b["board"]).shape == (20, 10) and "score" in b and all(len(c) == 3 for c in b["piece"])
+    assert np.array(b["board"]).shape == (20, 10) and "score" in b and (np.array(b["board"]) > 0).sum() > 0
 
 
 def test_learning_status():
@@ -205,12 +217,15 @@ def test_dashboard_data_carries_the_game_over_details_and_the_page_is_written():
     r = long_enough_test()  # a test in which games end, so there are boards and statistics
     with open(runs.path(run_dir, runs.GREEDY), "w") as f:
         f.write(_json.dumps({"step": 150, "eps": 0.0, **{k: r[k] for k in GREEDY_KEYS}}) + "\n")
+    config = runs.read_json(runs.path(run_dir, runs.CONFIG))
+    config["best"]["step"] = 150  # the run's own best may be another step; the page marks the best one among the tests it has
+    runs.write_json(runs.path(run_dir, runs.CONFIG), config)
     plot.write_data(run_dir)
     text = open(runs.path(run_dir, plot.DATA)).read()
     assert text.startswith("window.TETRIS_DATA = ")
     data = _json.loads(text[len("window.TETRIS_DATA = "):].rstrip().rstrip(";"))
-    assert data["has_detail"] and data["boards"]["kind"] == "greedy" and data["boards"]["items"]
-    assert set(data["boards"]["tests"]) == {"150"} and len(data["g"]["actions"]) == 7 and data["head"]["best"].startswith("BEST MODEL")
+    assert data["boards"]["kind"] == "greedy" and data["boards"]["items"]
+    assert set(data["boards"]["tests"]) == {"150"} and len(data["g"]["rot"]) == 4 and data["head"]["best"].startswith("BEST MODEL")
     page = plot.page_html()
     assert "uPlot" in page and "TETRIS_DATA" in page and "/*UPLOT_JS*/" not in page  # everything inlined, nothing needs the internet
 

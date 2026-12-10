@@ -152,6 +152,46 @@ For reference, run 3 `check` (lr 1e-3, target 500, death 1): its best checkpoint
 **Default changed after runs 4-6:** `--lr` now defaults to 3e-4 (it was 1e-3). Runs 1-3 and the `tgt2000` / `death30` runs used 1e-3;
 `python -m training.report` lists `lr=0.001` under "changes" for them because it compares against today's defaults.
 
+## Decision: next iteration changes the action space to "select rotation and column, then place the piece" (2026-12-10)
+
+- **Decision:** the next iteration stops using per-frame actions (7 actions: move, rotate, drop, noop, ...) and instead lets the agent pick
+  where the current piece ends up: one action = a (rotation, column) pair, and the piece is placed there in one step. The reward and the
+  network input are then evaluated once per piece, not once per frame.
+- **Why (from the runs so far):**
+  - After runs 1-6 the per-frame agent reaches about 2 lines and 40 pieces per game at best (`lr3e4`), and most of the logged behaviour
+    problems are about timing, not about placement: noop share 34-45% of actions, slow pieces (>300 frames) 8-15%, median frames per piece
+    5 to 60 between models.
+  - The agent has to learn the movement sequence and the placement together, with a time penalty running in between and a horizon of
+    about 100 frames. A piece takes many frames, so credit for a good or bad placement arrives late.
+  - Picking the final position removes the movement problem: no noop, no stalling, and the credit for a placement is immediate.
+- **Not decided yet (to settle when implementing):** how the final position is validated (unreachable / colliding placements masked out or
+  not offered), whether the network scores each placement (afterstate value) or outputs one Q per (rotation, column), the reward
+  (line clears and holes/height shaping per piece, the time penalty no longer applies), and how `frames per piece` and the dashboard
+  diagnostics map to the new setup.
+- **Comparison caveat:** this changes the action space, the environment interface and the reward at once, so the result cannot be attributed to one
+  factor and is not comparable to runs 1-6 by "lines per 1000 frames" (frames no longer matter). Compare on lines per game, pieces per game and score
+  from the greedy test. The best per-frame result to beat is `lr3e4`: 2.06-2.09 lines per game, 40-42 pieces per game, score about 180.
+- **Kept from earlier runs:** `--lr 3e-4` default, greedy tests every `--eval-every` steps, and the rule that paper numbers come from greedy tests only.
+
+### Implemented (2026-12-10): placement environment and masked Q over 40 placements ("option A")
+
+- **Rust:** `Game::plan(rot, col)` builds the frames (turns, then sidesteps, then a hard drop) and checks them by playing them on a copy with the real
+  `step`, so gravity and wall kicks apply and a piece that lands early makes the placement illegal. `legal_placements()` finds all of them in one sweep
+  per rotation (tested equal to `plan` for 40 placements on hundreds of states at gravity 30, 4 and 1). `place` plays the plan. Redundant rotations are
+  not offered (O 1, I S Z 2, T J L 4 distinct). Tucks under overhangs are not planned. The frame-by-frame `step` is unchanged (the terminal player and
+  the older runs use it).
+- **Python:** `VecTetris.placements()` (n x 40 mask), `step_place(p)` (error on an illegal one, `info["frames"]` = frames taken), `episode_boards()`.
+  The `ghost` plane is gone from the observation (only the old shaping used it).
+- **Training:** network input is the board, one-hot current piece, one-hot next piece and the speed (215 numbers, was 607); output 40 Q-values, masked
+  to the legal ones for choosing, for random exploration (uniform over legal) and for the target (the replay buffer stores the next state's mask).
+  Same MLP, same DQN loop, same Double DQN. The `time` and ghost `shape` reward terms were removed; the other terms and all their weights are unchanged.
+  Rewards are to be tuned in a later step.
+- **Units changed:** one step is now one piece on each board, so `--steps`, `--eval-steps`, `--target-every` and `--eps-decay` mean something else than in
+  runs 1-6, and gamma 0.99 now looks about 100 pieces ahead. The headline number is **lines per 1000 pieces** (before: per 1000 frames). Old and new runs are labelled
+  in `make runs` / `make report` and are not comparable by that number. Compare on lines per game and score only with care (the games are different games).
+- **Smoke test only** (6000 steps, 77 s, not a result): the greedy test reached about 1.25 lines per game and 32 lines per 1000 pieces, with about 4 frames per placement.
+  No real run has been done yet.
+
 ## Ideas for later runs (one change per run, so the effect can be attributed)
 
 - **More learning updates per environment step.** The current loop does 1 gradient step per iteration, and one

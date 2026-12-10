@@ -10,7 +10,7 @@ make play                             # play it yourself in the terminal (arrows
 make train NAME=first                 # train an agent; results go to runs/<time>-first/
 make plot                             # in a second terminal: interactive live dashboard, open the training.html it prints
 make eval                             # test the trained agent
-make watch AGENT=training.agent:act   # watch it play
+make watch AGENT=training.agent:act   # watch it play (the trained agent picks where each piece goes; you see the frames it takes)
 ```
 
 `make` on its own lists every command. `make test` runs all tests.
@@ -42,11 +42,24 @@ while True:
 
 Actions (per frame, like a human's keys): 0 noop, 1 left, 2 right, 3 rotate cw, 4 rotate ccw, 5 soft drop, 6 hard drop.
 
-`obs`: `board` (n,20,10) locked cells 0..7, `piece` (n,20,10) falling piece, `ghost` (n,20,10) where it would land if hard-dropped (the outline a player sees), `current` and `next` piece kind 0..6 (I O T S Z J L),
-`speed` rows per frame. `info`: `lines`, `score_delta`, `locked`, `done`, `episode_score`, `episode_lines`, `episode_pieces`.
+`obs`: `board` (n,20,10) locked cells 0..7, `piece` (n,20,10) falling piece, `current` and `next` piece kind 0..6 (I O T S Z J L),
+`speed` rows per frame. `info`: `lines`, `score_delta`, `locked`, `done`, `episode_score`, `episode_lines`, `episode_pieces`, `frames`.
 Finished games restart by themselves: `done` marks the frame the old game ended, `obs` already shows the new one.
 `tetris.Tetris(seed)` is one game with plain numbers instead of arrays, plus `.render()`.
 The reward is yours to build from `lines`, `score_delta`, `locked` and `done`.
+
+**One piece at a time.** Instead of single frames, an agent can choose where each piece goes:
+
+```python
+mask = env.placements()                     # (n, 40) bool: which placements the piece can still reach
+obs, info = env.step_place(choices)         # choices: placement = rotation * 10 + leftmost column; ValueError if one is illegal
+```
+
+A placement is carried out as a player would: turn, slide sideways one column per frame, hard drop. Every frame is a real game frame, so gravity
+pulls the piece down meanwhile: when it is fast (many cleared lines) the piece may land before it reaches a far column, and that placement is
+not legal. `info["frames"]` says how many frames the placement took. Rotation states that look the same (O has one shape, I, S and Z two) are
+offered once; tucking a piece under an overhang is not offered. `env.episode_boards()` returns the final board of each slot's last finished game, and
+`tetris.Tetris` has `placements()` and `plan(placement)` (the frame actions that do it).
 
 ## Rules
 Standard piece shapes and rotation states, 7-bag, next-piece preview, no hold. Wall kicks are simplified (sideways by 1 or 2, or up

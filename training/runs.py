@@ -63,17 +63,28 @@ def path(run_dir, name):
     return os.path.join(run_dir, name)
 
 
+def is_placement(cfg):
+    """Was this run (its config.json as a dict) trained with placements, a piece per step? Older runs played frame by frame:
+    their numbers are per frame."""
+    return cfg.get("mode") == "placement"
+
+
+def unit(cfg):
+    """What the rate of a run is counted per: 'pieces' for placement runs, 'frames' for the older per-frame ones."""
+    return "pieces" if is_placement(cfg) else "frames"
+
+
 def greedy_stats(g, cfg):
     """One greedy-test record (a `greedy_eval.jsonl` line or the `best` entry of config.json) -> dict of what the tables and
-    plot show: rate = lines per 1000 frames, lpg = lines per game, ppg = pieces per game, score, and `*_sem` standard errors.
-    None where unknown. This is the only place that knows the older record format (no `lines`, `frames` or `*_sem`)."""
-    if not g:
+    plot show: rate = lines per 1000 pieces (per frames for runs from before placements), lpg = lines per game, ppg = pieces
+    per game, score, and `*_sem` standard errors. None where unknown."""
+    if not g or "lines" not in g:
         return dict.fromkeys(("rate", "rate_sem", "lpg", "lpg_sem", "ppg", "score", "score_sem"))
-    frames = g.get("frames") or cfg.get("eval_steps", 3000) * cfg.get("n_envs", 64)
-    lines = g["lines"] if "lines" in g else (g.get("lines_per_game") or 0) * g.get("games_ended", 0)
-    rate, lpg, lpg_sem = 1000 * lines / frames, g.get("lines_per_game"), g.get("lines_sem")
+    total = g.get("pieces") or g["frames"]
+    lines, lpg, lpg_sem = g["lines"], g.get("lines_per_game"), g.get("lines_sem")
+    rate = 1000 * lines / total
     # games are what vary, so the rate gets the same relative error as lines per game; without it, the counting error
-    rate_sem = rate * lpg_sem / lpg if lpg and lpg_sem is not None else 1000 * lines ** 0.5 / frames
+    rate_sem = rate * lpg_sem / lpg if lpg and lpg_sem is not None else 1000 * lines ** 0.5 / total
     return {"rate": rate, "rate_sem": rate_sem, "lpg": lpg, "lpg_sem": lpg_sem, "ppg": g.get("pieces_per_game"),
             "score": g.get("score_mean"), "score_sem": g.get("score_sem")}
 
@@ -118,7 +129,7 @@ def list_runs():
         return
     latest = os.path.realpath(os.path.join(ROOT, "latest"))
     names = sorted(d for d in os.listdir(ROOT) if os.path.isdir(os.path.join(ROOT, d)) and d != "latest")
-    print(f"{'run':36} {'steps':>8} {'lr':>7} {'tgt':>5} {'death':>5} {'holes':>5} | {'best at':>8} {'lines/1k fr':>11} {'lines/game':>10} {'pieces/game':>11} | {'eval lines/game':>15}")
+    print(f"{'run':36} {'steps':>8} {'lr':>7} {'tgt':>5} {'death':>5} {'holes':>5} | {'best at':>8} {'lines/1k':>8} {'per':>6} {'lines/game':>10} {'pieces/game':>11} | {'eval lines/game':>15}")
     for n in names:
         p = os.path.join(ROOT, n)
         try:
@@ -133,8 +144,9 @@ def list_runs():
         best = {"at": f"{b['step'] // 1000}k" if b.get("step") else "-", "rate": rate, "lpg": shown(b.get("lines_per_game")),
                 "ppg": shown(b.get("pieces_per_game")), "ev": shown(e.get("lines_per_game"))}
         print(f"{mark}{n:35} {c.get('steps', '?'):>8} {c.get('lr', '?'):>7} {c.get('target_every', '?'):>5} {c.get('death', '?'):>5} {c.get('holes', '?'):>5} | "
-              f"{best['at']:>8} {best['rate']:>11} {best['lpg']:>10} {best['ppg']:>11} | {best['ev']:>15}")
+              f"{best['at']:>8} {best['rate']:>8} {unit(c):>6} {best['lpg']:>10} {best['ppg']:>11} | {best['ev']:>15}")
     print(f"* = latest.  best = greedy test during training of the model kept as best.keras (seed {SELECT_SEED}); '-' = run made before that existed.")
+    print("lines/1k is per 1000 pieces for placement runs and per 1000 frames for the older per-frame runs: do not compare those two.")
     print("Full tables for the paper: make report")
 
 

@@ -3,9 +3,13 @@
     python -m tetris.watch                              # random agent
     python -m tetris.watch --agent tetris.demo_agent:act   # a trivial demo, not a learner
     python -m tetris.watch --agent my_agent:act            # your agent: my_agent.py with act(obs) -> action 0..6
+    python -m tetris.watch --agent training.agent:act     # a trained placement agent (see below)
     python -m tetris.watch --fps 60 --gravity 60
 
 `obs` is the single-game observation of `tetris.Tetris` (dict: board, piece, current, next, speed).
+An agent whose function has the attribute `placement = True` plays one piece at a time: it is called as `act(obs, mask)` when a
+piece appears, returns a placement (rotation * 10 + column, `mask` says which are legal), and the viewer plays out the turns,
+sidesteps and drop frame by frame, so you see the gravity the agent had to beat.
 The agent module is imported from the current directory, so it can load saved weights in its own setup code.
 Run this in a second terminal while training runs in the first. Stop with Ctrl-C.
 """
@@ -62,6 +66,24 @@ def load_agent(spec):
     return getattr(mod, func)
 
 
+def frame_agent(agent, game):
+    """`agent` as a function obs -> frame action. A placement agent (see the top of this file) is asked once per piece; the turns,
+    sidesteps and drop of the placement it chose are then handed out one frame at a time."""
+    if not getattr(agent, "placement", False):
+        return agent
+    queue = []
+
+    def act(obs):
+        if not queue:
+            plan = game.plan(int(agent(obs, game.placements())))
+            if plan is None:
+                sys.exit("the agent chose a placement that is not legal")
+            queue.extend(plan)
+        return queue.pop(0)
+
+    return act
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--agent", help="module:function, called as function(obs) -> action")
@@ -74,11 +96,12 @@ def main():
     agent = load_agent(args.agent)
     game = tetris.Tetris(seed=args.seed, gravity_frames=args.gravity)
     obs = game.reset()
+    act = frame_agent(agent, game)
     score = lines_total = episode = best = frames = 0
     sys.stdout.write("\x1b[2J")
     try:
         while not args.max_frames or frames < args.max_frames:
-            obs, info = game.step(int(agent(obs)))
+            obs, info = game.step(int(act(obs)))
             frames += 1
             score += info["score_delta"]
             lines_total += info["lines"]

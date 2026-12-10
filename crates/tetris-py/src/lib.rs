@@ -3,20 +3,23 @@
 //! Observations are dicts of numpy arrays (single game: plain numbers for the scalars):
 //!   board   (n, 20, 10) uint8   locked cells, 0 = empty, 1..7 = piece kind + 1 (I O T S Z J L)
 //!   piece   (n, 20, 10) uint8   the falling piece, same numbering, 0 elsewhere
-//!   ghost   (n, 20, 10) uint8   where the falling piece lands if hard-dropped now (what a player sees as the outline), same numbering
 //!   current (n,) uint8          kind 0..6 of the falling piece
 //!   next    (n,) uint8          kind 0..6 of the next piece
 //!   speed   (n,) float32        rows fallen per frame, from about 0.03 up to 1.0
 //!
 //! `step` returns `(obs, info)`. Games that end restart on their own: `info["done"]` marks the frame on which the old game
 //! ended, `obs` already shows the new game, and `info["episode_score"]` etc. hold the final numbers of the old one.
+//!
+//! Besides stepping frame by frame, a game can be played one piece at a time: `placements()` says which of the `NUM_PLACEMENTS`
+//! (rotation * 10 + leftmost column) placements the piece can reach before gravity lands it, and `step_place(placements)` carries
+//! them out (rotate, slide, hard drop) and reports in `info["frames"]` how many frames that took.
 
 use numpy::{AllowTypeChange, PyArray1, PyArrayLike1, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use tetris_core::game::{Action, H, NUM_ACTIONS, W};
+use tetris_core::game::{split_placement, Action, H, NUM_ACTIONS, NUM_PLACEMENTS, W};
 use tetris_core::piece::NAMES;
 use tetris_core::vec::{Slot, VecGame};
 
@@ -26,13 +29,10 @@ fn observation<'py>(py: Python<'py>, slots: &[Slot], single: bool) -> PyResult<B
     let n = slots.len();
     let mut board: Vec<u8> = Vec::with_capacity(n * CELLS);
     let mut piece = vec![0u8; n * CELLS];
-    let mut ghost = vec![0u8; n * CELLS];
     let (planes, _) = piece.as_chunks_mut::<CELLS>();
-    let (ghost_planes, _) = ghost.as_chunks_mut::<CELLS>();
-    for ((s, plane), ghost_plane) in slots.iter().zip(planes).zip(ghost_planes) {
+    for (s, plane) in slots.iter().zip(planes) {
         board.extend_from_slice(s.game.board_rows().as_flattened());
         s.game.write_piece(plane);
-        s.game.write_ghost(ghost_plane);
     }
     let current: Vec<u8> = slots.iter().map(|s| s.game.current()).collect();
     let next: Vec<u8> = slots.iter().map(|s| s.game.next()).collect();
@@ -42,14 +42,12 @@ fn observation<'py>(py: Python<'py>, slots: &[Slot], single: bool) -> PyResult<B
     if single {
         d.set_item("board", PyArray1::from_vec(py, board).reshape([H, W])?)?;
         d.set_item("piece", PyArray1::from_vec(py, piece).reshape([H, W])?)?;
-        d.set_item("ghost", PyArray1::from_vec(py, ghost).reshape([H, W])?)?;
         d.set_item("current", current[0])?;
         d.set_item("next", next[0])?;
         d.set_item("speed", speed[0])?;
     } else {
         d.set_item("board", PyArray1::from_vec(py, board).reshape([n, H, W])?)?;
         d.set_item("piece", PyArray1::from_vec(py, piece).reshape([n, H, W])?)?;
-        d.set_item("ghost", PyArray1::from_vec(py, ghost).reshape([n, H, W])?)?;
         d.set_item("current", PyArray1::from_vec(py, current))?;
         d.set_item("next", PyArray1::from_vec(py, next))?;
         d.set_item("speed", PyArray1::from_vec(py, speed))?;
@@ -76,6 +74,7 @@ fn info<'py>(py: Python<'py>, slots: &[Slot], single: bool) -> PyResult<Bound<'p
     col!("episode_score", episode_score);
     col!("episode_lines", episode_lines);
     col!("episode_pieces", episode_pieces);
+    col!("frames", frames);
     Ok(d)
 }
 
@@ -132,6 +131,31 @@ impl VecTetris {
         self.inner.step(&a);
         Ok((observation(py, &self.inner.slots, false)?, info(py, &self.inner.slots, false)?))
     }
+
+    /// Legal placements of every game: bool array `(n, NUM_PLACEMENTS)`, placement = rotation * 10 + leftmost column.
+    fn placements<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        Ok(PyArray1::from_vec(py, self.inner.legal_placements()).reshape([self.inner.len(), NUM_PLACEMENTS])?.into_any())
+    }
+
+    /// One piece for every game: `placements` is an integer array of length n (see `placements()`). Raises ValueError, naming
+    /// the first game, if one of them is not legal. Returns `(obs, info)` like `step`; `info["frames"]` is how long each took.
+    fn step_place<'py>(&mut self, py: Python<'py>, placements: PyArrayLike1<'py, u8, AllowTypeChange>) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+        let a: Vec<u8> = placements.as_array().iter().copied().collect();
+        if a.len() != self.inner.len() {
+            return Err(PyValueError::new_err(format!("expected {} placements, got {}", self.inner.len(), a.len())));
+        }
+        if let Some(i) = a.iter().position(|&x| x as usize >= NUM_PLACEMENTS) {
+            return Err(PyValueError::new_err(format!("game {i}: placement {} is not in 0..{NUM_PLACEMENTS}", a[i])));
+        }
+        self.inner.place(&a).map_err(|i| PyValueError::new_err(format!("game {i}: placement {} is not legal now (placements() says which are)", a[i])))?;
+        Ok((observation(py, &self.inner.slots, false)?, info(py, &self.inner.slots, false)?))
+    }
+
+    /// The visible board of the game each slot finished last, `(n, 20, 10)` (zeros for a slot that has not finished one).
+    fn episode_boards<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let cells: Vec<u8> = self.inner.slots.iter().flat_map(|s| s.episode_board.as_flattened().iter().copied()).collect();
+        Ok(PyArray1::from_vec(py, cells).reshape([self.inner.len(), H, W])?.into_any())
+    }
 }
 
 /// A single game (a `VecTetris` of one, with plain numbers instead of arrays of length 1).
@@ -164,6 +188,18 @@ impl Tetris {
         Ok((observation(py, &self.inner.slots, true)?, info(py, &self.inner.slots, true)?))
     }
 
+    /// Legal placements of the game: bool array `(NUM_PLACEMENTS,)`.
+    fn placements<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<bool>> {
+        PyArray1::from_vec(py, self.inner.legal_placements())
+    }
+
+    /// The frame actions (0..7) that carry out `placement`: turns, sideways moves, then a hard drop. `None` if it is not legal.
+    /// Playing them one by one with `step` has the same result as a `step_place`.
+    fn plan(&self, placement: usize) -> Option<Vec<u8>> {
+        let (rot, col) = split_placement(placement);
+        self.inner.slots[0].game.plan(rot, col).map(|frames| frames.into_iter().map(|a| a as u8).collect())
+    }
+
     /// The board as text, for printing in a terminal or notebook.
     fn render(&self) -> String {
         let g = &self.inner.slots[0].game;
@@ -189,6 +225,7 @@ fn _tetris(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("WIDTH", W)?;
     m.add("HEIGHT", H)?;
     m.add("NUM_ACTIONS", NUM_ACTIONS)?;
+    m.add("NUM_PLACEMENTS", NUM_PLACEMENTS)?;
     m.add("PIECE_NAMES", NAMES.iter().collect::<String>())?;
     let actions = [
         ("NOOP", Action::Noop),

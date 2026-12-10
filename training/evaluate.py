@@ -1,4 +1,5 @@
 """Play a trained model greedily (epsilon 0, like `make watch`) and record how it does. This is the model's test.
+Every step puts one piece on every board; `--steps` is how many pieces each of the 64 boards gets.
 
     python -m training.evaluate [run] [--steps 3000] [--seed 123] [--eps 0.0] [--model best|final|file.keras]
 
@@ -17,7 +18,7 @@ import numpy as np
 import tetris
 
 from . import runs
-from .features import ACTION_NAMES, encode, surface
+from .features import encode, legal_only, placement_share, random_legal, surface
 from .model import load
 
 
@@ -28,46 +29,44 @@ def evaluate(model, steps, seed, envs=64, eps=0.0):
     env = tetris.VecTetris(envs, seed=seed)
     rng = np.random.default_rng(seed)  # separate from the game's own randomness, so eps=0 gives the same games as before
     obs = env.reset()
-    acts = np.zeros(tetris.NUM_ACTIONS)
-    since = np.zeros(envs, int)
-    gaps = []  # frames between consecutive locks, per board
-    locks = deaths = lines = 0
+    mask = env.placements()
+    picks = np.zeros(tetris.NUM_PLACEMENTS)
+    frames = []  # frames each placement took: turns + sideways moves + the drop
+    deaths = lines = 0
     game_scores, game_lines = [], []
     end_stats, end_boards = [], []  # at each game over: (holes, height, bumpiness) of the board; and the last few boards themselves
     for _ in range(steps):
-        a = np.argmax(np.asarray(model(encode(obs), training=False)), axis=1)
+        q = legal_only(np.asarray(model(encode(obs), training=False)), mask)
+        a = np.argmax(q, axis=1)
         if eps > 0:
-            a = np.where(rng.random(envs) < eps, rng.integers(0, tetris.NUM_ACTIONS, envs), a)
-        prev = obs
-        obs, info = env.step(a.astype(np.uint8))
-        acts += np.bincount(a, minlength=tetris.NUM_ACTIONS)
-        since += 1
-        locked = info["locked"]
-        gaps += since[locked].tolist()
-        since[locked] = 0
-        locks += int(locked.sum())
+            a = np.where(rng.random(envs) < eps, random_legal(mask, rng), a)
+        obs, info = env.step_place(a.astype(np.uint8))
+        mask = env.placements()
+        picks += np.bincount(a, minlength=tetris.NUM_PLACEMENTS)
+        frames.append(info["frames"])
         deaths += int(info["done"].sum())
         lines += int(info["lines"].sum())
         game_scores += info["episode_score"][info["done"]].tolist()
         game_lines += info["episode_lines"][info["done"]].tolist()
-        if info["done"].any():  # `prev` is the board the last action was applied to; `obs` already shows the new game
+        if info["done"].any():
             over = np.flatnonzero(info["done"])
-            end_stats += surface(prev["board"][over] > 0)[:, :3].tolist()
-            end_boards += [{"board": prev["board"][i].tolist(), "score": int(info["episode_score"][i]), "lines": int(info["episode_lines"][i]),
-                            "piece": [[int(y), int(x), int(prev["piece"][i][y, x])] for y, x in np.argwhere(prev["piece"][i] > 0)]}
-                           for i in over[-KEEP_BOARDS:]]
+            final = env.episode_boards()[over]
+            end_stats += surface(final > 0)[:, :3].tolist()
+            end_boards += [{"board": final[k].tolist(), "score": int(info["episode_score"][i]), "lines": int(info["episode_lines"][i])}
+                           for k, i in list(enumerate(over))[-KEEP_BOARDS:]]  # only the last few are kept, so only those are converted
             end_boards = end_boards[-KEEP_BOARDS:]
-    gaps = np.array(gaps) if gaps else np.zeros(1)
-    games = max(deaths, 1)
+    frames = np.concatenate(frames)
+    pieces = steps * envs
     r = lambda x: round(float(x), 2)
     sem = lambda v: r(np.std(v, ddof=1) / np.sqrt(len(v))) if len(v) > 1 else None  # standard error of the mean over finished games
+    rotation_pct, column_pct = placement_share(picks)
     return {
-        "steps": steps, "envs": envs, "frames": steps * envs, "seed": seed, "eps": eps, "pieces_locked": locks, "games_ended": deaths, "lines": lines,
-        "lines_per_game": r(lines / games) if deaths else None, "pieces_per_game": r(locks / games) if deaths else None,  # None: no game ended, too few steps
+        "steps": steps, "envs": envs, "pieces": pieces, "seed": seed, "eps": eps, "games_ended": deaths, "lines": lines,
+        # None: no game ended, too few steps. A good agent may never end one, so lines per 1000 pieces is the number to compare.
+        "lines_per_game": r(lines / deaths) if deaths else None, "pieces_per_game": r(pieces / deaths) if deaths else None,
         "score_mean": r(np.mean(game_scores)) if game_scores else None, "score_sem": sem(game_scores), "lines_sem": sem(game_lines),
-        "frames_per_piece_mean": r(gaps.mean()), "frames_per_piece_median": r(np.median(gaps)),
-        "frames_per_piece_p90": r(np.percentile(gaps, 90)), "slow_pieces_pct": r((gaps > 300).mean() * 100),
-        "actions_pct": {n: r(100 * c / acts.sum()) for n, c in zip(ACTION_NAMES, acts)},
+        "frames_per_placement_mean": r(frames.mean()), "frames_per_placement_median": r(np.median(frames)),
+        "rotation_pct": [r(v) for v in rotation_pct], "column_pct": [r(v) for v in column_pct],
         **dict(zip(("end_holes", "end_height", "end_bumpiness"), [r(v) for v in np.mean(end_stats, axis=0)] if end_stats else [None] * 3)),
         "end_boards": end_boards,
     }
@@ -82,6 +81,8 @@ def main():
     ap.add_argument("--model", default="best", help="best (default), final, or the path of a .keras file such as a checkpoint")
     args = ap.parse_args()
     run_dir = runs.resolve(args.run)
+    if not runs.is_placement(runs.read_json(runs.path(run_dir, runs.CONFIG))):
+        raise SystemExit("this run was trained with per-frame actions (before placements); its model cannot be tested with this code")
     result = {"model": args.model, **evaluate(load(run_dir, args.model), args.steps, args.seed, eps=args.eps)}
     result["when"] = time.strftime("%Y-%m-%d %H:%M:%S")
     result.pop("end_boards")  # for the dashboard, not for the list of tests

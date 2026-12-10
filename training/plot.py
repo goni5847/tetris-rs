@@ -10,7 +10,7 @@ a few hundred points); the browser re-reads it every 15 s. Nothing is drawn in P
 
   1. the headline: the best model, the latest test, and whether the run is LEARNING / on a PLATEAU / getting worse
   2. THE MODEL: the greedy tests (no random actions) of lines, score and speed, next to the training log and earlier runs
-  3. WHAT THE MODEL DOES: its actions, speed and the state of its boards at game over (greedy tests; older runs show the training log)
+  3. WHAT THE MODEL DOES: which rotations and columns it picks, how many frames a placement takes, and the state of its boards at game over
   4. THE MODEL'S BOARDS: how its games end, holes marked in red
   5. WHILE TRAINING: reward, Q-value and loss (exploring, weights changing)
 """
@@ -21,9 +21,9 @@ import re
 import time
 
 import numpy as np
+import tetris
 
 from . import report, runs
-from .features import ACTION_NAMES as ACTIONS
 
 GREEN, AMBER, RED, MUTED = "#1f9d63", "#f08c1a", "#e5484d", "#667085"  # verdict colours
 SMOOTH = 5  # logging windows in the moving average
@@ -51,29 +51,30 @@ def smooth(y, w=SMOOTH):
 
 def greedy_series(records, cfg):
     """Greedy-test records (greedy_eval.jsonl) -> dict of arrays, nan where a record lacks the value:
-    step, rate (lines per 1000 frames), lpg (lines per game), ppg (pieces per game), score and their `*_sem` errors (see runs.greedy_stats);
-    fpp_median / fpp_mean (frames per piece), slow (% of pieces over 300 frames), end_holes / end_height / end_bumpiness (mean over
-    games, at game over); actions: (7, n) percent of frames per action."""
+    step, rate (lines per 1000 pieces), lpg (lines per game), ppg (pieces per game), score and their `*_sem` errors (see runs.greedy_stats);
+    fpl_median / fpl_mean (frames per placement), end_holes / end_height / end_bumpiness (mean over games, at game over);
+    rot: (4, n) and col: (10, n), percent of placements per rotation state / leftmost column."""
     rows = [{"step": r["step"], **runs.greedy_stats(r, cfg)} for r in records]
     g = {k: np.array([row[k] for row in rows], float) for k in ("step", "rate", "rate_sem", "lpg", "lpg_sem", "ppg", "score", "score_sem")}
-    for key, field in (("fpp_median", "frames_per_piece_median"), ("fpp_mean", "frames_per_piece_mean"), ("slow", "slow_pieces_pct"),
+    for key, field in (("fpl_median", "frames_per_placement_median"), ("fpl_mean", "frames_per_placement_mean"),
                        ("end_holes", "end_holes"), ("end_height", "end_height"), ("end_bumpiness", "end_bumpiness")):
         g[key] = np.array([np.nan if r.get(field) is None else r[field] for r in records], float)
-    g["actions"] = np.array([[(r.get("actions_pct") or {}).get(a, np.nan) for r in records] for a in ACTIONS], float).reshape(len(ACTIONS), len(records))
+    for key, field, size in (("rot", "rotation_pct", 4), ("col", "column_pct", tetris.WIDTH)):
+        g[key] = np.array([r.get(field) or [np.nan] * size for r in records], float).reshape(len(records), size).T
     return g
 
 
 def log_per_game(d, cfg, window):
-    """Lines per finished game in the training log: lines cleared / games ended in each window of `window` frames (nan if unknown)."""
+    """Lines per finished game in the training log: lines cleared / games ended in each window of `window` pieces (nan if unknown)."""
     death = cfg.get("death")
     if not death or "r_death" not in d:
         return np.full(len(d["step"]), np.nan)
-    games = -d["r_death"] / death * window / 1000  # r_death is per 1000 frames
+    games = -d["r_death"] / death * window / 1000  # r_death is per 1000 pieces
     return np.where(games > 0, d["lines_cleared"] / np.maximum(games, 1e-9), np.nan)
 
 
 def learning_status(steps, rates, last=6):
-    """Is the run still improving? A heuristic on the last `last` greedy tests: fit a straight line to lines per 1000 frames.
+    """Is the run still improving? A heuristic on the last `last` greedy tests: fit a straight line to lines per 1000 pieces.
     Returns (label, slope per 100k steps or None, colour): LEARNING if the slope is clearly up (more than 2 standard errors),
     GETTING WORSE if clearly down, PLATEAU otherwise, TOO EARLY with fewer than 4 tests."""
     ok = ~np.isnan(rates)
@@ -110,15 +111,17 @@ def short_name(run_name):
 
 
 def previous_runs(run_dir, limit=3):
-    """The `limit` other runs with the best greedy results, as [(name, greedy_series)], to draw behind this run."""
+    """The `limit` other placement runs with the best greedy results, as [(name, greedy_series)], to draw behind this run
+    (per-frame runs count per frame, so they are not comparable and are left out)."""
     found = []
     for name in sorted(os.listdir(runs.ROOT)) if os.path.isdir(runs.ROOT) else []:
         other = os.path.join(runs.ROOT, name)
         if name == "latest" or os.path.realpath(other) == os.path.realpath(run_dir) or not os.path.isdir(other):
             continue
         records = runs.read_jsonl(runs.path(other, runs.GREEDY))
-        if len(records) >= 2 and os.path.exists(runs.path(other, runs.CONFIG)):
-            g = greedy_series(records, runs.read_json(runs.path(other, runs.CONFIG)))
+        other_cfg = runs.read_json(runs.path(other, runs.CONFIG)) if os.path.exists(runs.path(other, runs.CONFIG)) else {}
+        if len(records) >= 2 and runs.is_placement(other_cfg):
+            g = greedy_series(records, other_cfg)
             if not np.all(np.isnan(g["rate"])):
                 found.append((np.nanmax(g["rate"]), short_name(name), g))
     return [(name, g) for _, name, g in sorted(found, key=lambda t: -t[0])[:limit]]
@@ -152,7 +155,7 @@ def pick_boards(records, best_step, count=8):
     return [{"step": r["step"], **r["end_boards"][-1]} for r in have][-count:]
 
 
-def headline(g, best, best_step, last, cfg, now, has_err):
+def headline(g, best, best_step, last, cfg, now):
     """The text lines at the top of the page: best model, latest test, learning verdict, progress."""
     num = lambda v, f: "-" if np.isnan(v) else format(v, f)
     stats = lambda i: f"{num(g['lpg'][i], '.2f')} lines/game  ·  {num(g['ppg'][i], '.1f')} pieces/game  ·  score {num(g['score'][i], '.0f')}"
@@ -164,7 +167,7 @@ def headline(g, best, best_step, last, cfg, now, has_err):
         head["latest"] = f"latest test (step {int(g['step'][latest]):,}):  {stats(latest)}{delta}"
         label, slope, color = learning_status(g["step"], g["rate"])
         verdict = {"LEARNING": "still improving", "PLATEAU": "no clear trend", "GETTING WORSE": "going down", "TOO EARLY": "fewer than 4 tests"}[label]
-        trend = f"  {slope:+.2f} lines/1000 frames per 100k steps, last {min(6, int(np.sum(~np.isnan(g['rate']))))} tests" if slope is not None else ""
+        trend = f"  {slope:+.2f} lines/1000 pieces per 100k steps, last {min(6, int(np.sum(~np.isnan(g['rate']))))} tests" if slope is not None else ""
         ago = latest - best
         when = f"best test was {ago} test{'s' * (ago != 1)} ago" if ago else "latest test is the best"
         head["status"] = {"text": f"{label}: {verdict}{trend}  ·  {when}", "color": color}
@@ -173,8 +176,7 @@ def headline(g, best, best_step, last, cfg, now, has_err):
         head["latest"] = "the first test comes after --eval-every steps; until then the curves are the training log (exploring, weights moving)"
     changes = report.changes(cfg) if cfg else "defaults"
     info = [progress_text(cfg, int(last["step"]), now), f"ε {last['eps']:.2f}", "" if changes == "defaults" else f"changed: {changes}",
-            f"commit {cfg.get('commit')}{' + edits' if cfg.get('dirty') else ''}" if cfg.get("commit") else "",
-            "" if not len(g["step"]) or has_err else "no error bars (older run)"]
+            f"commit {cfg.get('commit')}{' + edits' if cfg.get('dirty') else ''}" if cfg.get("commit") else ""]
     head["info"] = "  ·  ".join(p for p in info if p)
     return head
 
@@ -191,26 +193,24 @@ def dashboard_data(d, boards=(), greedy=(), cfg=None, others=(), now=None):
         best_step = g["step"][int(np.nanargmax(g["rate"]))]
     hit = np.flatnonzero(g["step"] == best_step)
     best = int(hit[0]) if len(hit) else None
-    has_err = have and not np.all(np.isnan(g["lpg_sem"]))
-    has_detail = have and not np.all(np.isnan(g["end_holes"]))
-    window = (x[1] - x[0]) * cfg.get("n_envs", 64) if len(x) > 1 else np.nan  # frames per logging window
+    window = (x[1] - x[0]) * cfg.get("n_envs", 64) if len(x) > 1 else np.nan  # pieces per logging window
     sm = lambda v: smooth(np.asarray(v, float))
     terms = [k[2:] for k in d if k.startswith("r_")]  # reward terms of this run, from its own log header
     total = sum(d["r_" + k] for k in terms)
     items = pick_boards(greedy, best_step)
     kind = "greedy"
-    if not items and len(boards):  # no details: the training log's boards (a piece is falling in them, so holes are not marked)
+    if not items and len(boards):  # no greedy test yet: the training log's boards
         picks = np.linspace(0, len(boards) - 1, min(8, len(boards))).round().astype(int)
         items, kind = [{"step": boards[i]["step"], "board": boards[i]["board"], "score": boards[i].get("score")} for i in picks], "training"
     return clean({
         "generated": time.strftime("%H:%M:%S", time.localtime(now)) if now else time.strftime("%H:%M:%S"),
-        "head": headline(g, best, best_step, {k: v[-1] for k, v in d.items()}, cfg, now, has_err),
-        "has_detail": bool(has_detail), "has_err": bool(has_err), "best_step": best_step,
+        "head": headline(g, best, best_step, {k: v[-1] for k, v in d.items()}, cfg, now),
+        "best_step": best_step,
         "explore_end": cfg["steps"] * cfg.get("eps_decay", 0.5) * (1 - cfg.get("eps_min", 0.01)) if cfg.get("steps") else None,
-        "g": {**{k: g[k] for k in ("step", "lpg", "lpg_sem", "score", "score_sem", "rate", "rate_sem", "fpp_median", "fpp_mean", "end_holes", "end_height", "end_bumpiness")},
-              "actions": {a: g["actions"][i] for i, a in enumerate(ACTIONS)}},
+        "g": {k: g[k] for k in ("step", "lpg", "lpg_sem", "score", "score_sem", "rate", "rate_sem", "fpl_median", "fpl_mean", "rot", "col",
+                                "end_holes", "end_height", "end_bumpiness")},
         "log": {"step": x, "lpg": sm(log_per_game(d, cfg, window)), "score": sm(d["score_mean"]), "rate": sm(d["lines_cleared"] / (window / 1000)),
-                "actions": {a: sm(d["a_" + a]) for a in ACTIONS}, "holes": sm(d["holes"]), "height": sm(d["height"]), "bumpiness": sm(d["bumpiness"]),
+                "holes": sm(d["holes"]), "height": sm(d["height"]), "bumpiness": sm(d["bumpiness"]),
                 "terms": {k: sm(d["r_" + k]) for k in terms}, "total": sm(total),
                 "q": sm(d["q_mean"]) if "q_mean" in d else None, "loss": sm(d["loss"]) if "loss" in d else None,
                 "td": sm(d["td_error"]) if "td_error" in d else None},
@@ -245,6 +245,8 @@ def main():
     ap.add_argument("--follow", action="store_true", help="keep data.js up to date while training runs")
     args = ap.parse_args()
     run_dir = runs.resolve(args.run)
+    if not runs.is_placement(runs.read_json(runs.path(run_dir, runs.CONFIG))):
+        raise SystemExit("this dashboard is for runs trained with placements; older per-frame runs have the earlier dashboard (git 94c2663)")
     log = runs.path(run_dir, runs.LOG)
     html = runs.path(run_dir, "training.html")
     with open(html, "w") as f:

@@ -3,6 +3,8 @@
     env = tetris.VecTetris(256, seed=0)
     obs = env.reset()
     obs, info = env.step(actions)          # actions: integer array of length 256, values 0..6
+
+Or one piece at a time: `env.placements()` says where each piece can go, `env.step_place(p)` puts it there (p = rotation * 10 + column).
 """
 
 from ._tetris import (
@@ -11,6 +13,7 @@ from ._tetris import (
     LEFT,
     NOOP,
     NUM_ACTIONS,
+    NUM_PLACEMENTS,
     PIECE_NAMES,
     RIGHT,
     ROTATE_CCW,
@@ -27,6 +30,7 @@ __all__ = [
     "LEFT",
     "NOOP",
     "NUM_ACTIONS",
+    "NUM_PLACEMENTS",
     "PIECE_NAMES",
     "RIGHT",
     "ROTATE_CCW",

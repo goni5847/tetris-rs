@@ -10,7 +10,7 @@ def build_model():
         keras.layers.Input((INPUT_DIM,)),
         keras.layers.Dense(256, activation="relu"),
         keras.layers.Dense(128, activation="relu"),
-        keras.layers.Dense(tetris.NUM_ACTIONS),  # one Q-value per action
+        keras.layers.Dense(tetris.NUM_PLACEMENTS),  # one Q-value per placement (rotation * 10 + column); illegal ones are masked outside
     ])
 
 

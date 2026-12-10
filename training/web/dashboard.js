@@ -3,7 +3,8 @@
 const REAL = "#e5484d", GREY = "#9aa3b2", GOLD = "#c79a0b", MUTED = "#667085", GRID = "#e4e7ec";
 const COLORS = ["#2f7de1", "#f08c1a", "#1f9d63", "#e5484d", "#7c5cd6", "#c79a0b", "#6b7686", "#0f8b8d", "#b0488f", "#8a5a2b"];
 const REF_COLORS = ["#2f7de1", "#7c5cd6", "#0f8b8d"];
-const ACTIONS = ["noop", "left", "right", "rot_cw", "rot_ccw", "soft", "hard"];
+const ROTATIONS = ["rotation 0 (as spawned)", "rotation 1 (clockwise)", "rotation 2 (upside down)", "rotation 3 (counter-clockwise)"];
+const COLUMNS = Array.from({ length: 10 }, (_, c) => "column " + c);
 // piece colours (I O T S Z J L); index 0 empty, 8 = an enclosed hole
 const BOARD = ["#f2f4f7", "#2fb5d6", "#f2c230", "#9b5de5", "#3ab56b", "#e5484d", "#3b6fe0", "#f08c1a", "#f9b4b4"];
 const dpr = () => window.devicePixelRatio || 1;
@@ -112,43 +113,43 @@ function modelSpec(key, label) {
   };
 }
 
-function actionsSpec(D) {
-  let src = D.has_detail ? D.g : D.log;
-  if (D.has_detail) {  // tests without details (older records) are left out, not drawn as zeros
-    const keep = src.step.map((s, i) => i).filter((i) => src.actions.noop[i] != null);
-    src = { step: keep.map((i) => src.step[i]), actions: Object.fromEntries(ACTIONS.map((a) => [a, keep.map((i) => src.actions[a][i])])) };
-  }
-  const raw = src.actions, step = src.step;
-  // stacked areas: every series is the running total, drawn from the top one down so the lower ones show on top of it
-  const order = ACTIONS.map((a, i) => i), cum = [];
-  let acc = new Array(step.length).fill(0);
-  ACTIONS.forEach((a) => { acc = acc.map((v, i) => v + (raw[a][i] || 0)); cum.push(acc); });
-  const series = [...order].reverse().map((i) => ({
-    label: ACTIONS[i], stroke: COLORS[i], fill: COLORS[i] + "e6", width: 0, points: { show: false },
-    value: (u, v, si, idx) => (idx == null ? "-" : fmt(raw[ACTIONS[i]][idx], 1) + " %"),
-  }));
-  return { data: [step, ...[...order].reverse().map((i) => cum[i])], series, opts: { y: { range: () => [0, 100] } } };
+// share of placements per rotation / per leftmost column: stacked areas, every series is the running total, drawn from the top one
+// down so the lower ones show on top of it; `rows[i][test]` is the percent of series i in that test
+function stackedSpec(key, labels) {
+  return (D) => {
+    const raw = D.g[key], step = D.g.step, cum = [];
+    let acc = new Array(step.length).fill(0);
+    raw.forEach((row) => { acc = acc.map((v, i) => v + (row[i] || 0)); cum.push(acc); });
+    const order = raw.map((_, i) => i).reverse();
+    const series = order.map((i) => ({
+      label: labels[i], stroke: COLORS[i], fill: COLORS[i] + "e6", width: 0, points: { show: false },
+      value: (u, v, si, idx) => (idx == null || raw[i][idx] == null ? "-" : fmt(raw[i][idx], 1) + " %"),
+    }));
+    return { data: [step, ...order.map((i) => cum[i])], series, opts: { y: { range: () => [0, 100] } } };
+  };
 }
 
 function speedSpec(D) {
-  return { data: [D.g.step, D.g.fpp_median, D.g.fpp_mean],
-    series: [line("median piece", REAL, { points: { show: true, size: 7, fill: REAL, stroke: REAL } }), line("mean (slow pieces pull it up)", COLORS[1], { dash: [6, 4], points: { show: true, size: 6, fill: COLORS[1], stroke: COLORS[1] } })] };
+  return { data: [D.g.step, D.g.fpl_median, D.g.fpl_mean],
+    series: [line("median placement", REAL, { points: { show: true, size: 7, fill: REAL, stroke: REAL } }), line("mean", COLORS[1], { dash: [6, 4], points: { show: true, size: 6, fill: COLORS[1], stroke: COLORS[1] } })] };
 }
 
 function surfaceSpec(D) {
-  const src = D.has_detail ? D.g : D.log, k = D.has_detail ? ["end_holes", "end_height", "end_bumpiness"] : ["holes", "height", "bumpiness"];
-  const pts = D.has_detail ? { points: { show: true, size: 7 } } : {};
-  return { data: [src.step, ...k.map((x) => src[x])], series: [line("holes", COLORS[2], { ...pts }), line("total height", COLORS[3], { ...pts }), line("bumpiness", COLORS[4], { ...pts })] };
+  const pts = { points: { show: true, size: 7 } };
+  return { data: [D.g.step, D.g.end_holes, D.g.end_height, D.g.end_bumpiness], series: [line("holes", COLORS[2], pts), line("total height", COLORS[3], pts), line("bumpiness", COLORS[4], pts)] };
 }
 
 const totalSpec = (D) => ({ data: [D.log.step, D.log.total], series: [line("sum of all terms", COLORS[2])], opts: { y: { range: (u, lo, hi) => [Math.min(lo, 0), Math.max(hi, 0) + 1] } } });
-// reward terms span -300 .. +30: shown on an asinh scale (linear near 0, compressed far from it), labels in real values
+// reward terms differ a lot in size (a line clear is worth far more than a hole costs): shown on an asinh scale (linear near 0,
+// compressed far from it), labels in real values; the range and the ticks follow the data
 const ASINH = 5, asinh = (v) => (v == null ? null : Math.asinh(v / ASINH)), unasinh = (v) => ASINH * Math.sinh(v);
+const TICKS = [-1000, -300, -100, -30, -10, -3, 0, 3, 10, 30, 100, 300, 1000];
 const termsSpec = (D) => {
-  const names = Object.keys(D.log.terms), ticks = [-300, -100, -30, -10, -3, 0, 3, 10, 30];
-  return { data: [D.log.step, ...names.map((n) => D.log.terms[n].map(asinh))],
+  const names = Object.keys(D.log.terms), data = names.map((n) => D.log.terms[n].map(asinh));
+  const all = data.flat().filter((v) => v != null), lo = Math.min(0, ...all) - 0.3, hi = Math.max(0, ...all) + 0.3;
+  return { data: [D.log.step, ...data],
     series: names.map((n, i) => line(n, COLORS[i % 10], { width: 1.8, value: (u, v) => (v == null ? "-" : fmt(unasinh(v), 1)) })),
-    opts: { live: false, y: { range: () => [asinh(-300), asinh(30)] }, ySplits: () => ticks.map(asinh), yFmt: (u, sp) => sp.map((v) => +unasinh(v).toFixed(0)) } };
+    opts: { live: false, y: { range: () => [lo, hi] }, ySplits: () => TICKS.map(asinh).filter((v) => v >= lo && v <= hi), yFmt: (u, sp) => sp.map((v) => +unasinh(v).toFixed(0)) } };
 };
 const qSpec = (D) => ({ data: [D.log.step, D.log.q], series: [line("max Q", COLORS[0])], opts: { y: { range: (u, lo, hi) => [Math.min(lo, 0), hi * 1.1 + 0.01] } } });
 const lossSpec = (D) => ({ data: [D.log.step, D.log.loss, D.log.td], series: [line("loss", COLORS[3]), line("TD error", COLORS[1])] });
@@ -166,7 +167,6 @@ function drawBoard(canvas, b, markHoles) {
     else if (seen[c]) { holes++; if (markHoles) v = 8; }
     if (v > 0) { ctx.fillStyle = BOARD[v]; ctx.fillRect(c * cell, r * cell, cell - 1, cell - 1); }
   }
-  (b.piece || []).forEach(([r, c, v]) => { ctx.fillStyle = BOARD[v]; ctx.fillRect(c * cell, r * cell, cell - 1, cell - 1); });
   return holes;
 }
 
@@ -212,24 +212,28 @@ function section(parent, text, cls, aside) {
 function layout() {
   const main = $("main"); main.innerHTML = ""; charts.forEach((c) => c.u && c.u.destroy()); charts = []; zoomed.clear();
   const row = (cls) => { const r = el("div", "row " + (cls || "")); main.appendChild(r); return r; };
-  const det = D.has_detail;
+  const tested = D.g.step.length > 0;
 
   section(main, "THE MODEL: greedy test, no random actions", "real", "what make eval / watch play · bars ±1 std. error · ★ best model · grey area: exploring · drag to zoom, double-click to reset");
   let r = row();
-  [["lpg", "Lines cleared per game"], ["score", "Score per game"], ["rate", "Lines per 1000 frames"]].forEach(([k, t]) => addChart(r, t, "", modelSpec(k)));
+  [["lpg", "Lines cleared per game"], ["score", "Score per game"], ["rate", "Lines per 1000 pieces"]].forEach(([k, t]) => addChart(r, t, "", modelSpec(k)));
 
-  section(main, "WHAT THE MODEL DOES", det ? "real" : "train", det ? "" : "training log shown: this run did not record the model's own details");
-  r = row();
-  addChart(r, `Actions (${det ? "greedy test" : "training log"})`, "share of frames, stacked; hover for each", actionsSpec);
-  if (det) addChart(r, "Speed: frames per piece", "small = hard-drops at once", speedSpec);
-  addChart(r, `Board at game over (${det ? "greedy test" : "training log"})`, "", surfaceSpec);
+  if (tested) {
+    section(main, "WHAT THE MODEL DOES", "real", "greedy tests: where it puts the pieces, how long that takes, how its boards look at game over");
+    r = row();
+    addChart(r, "Rotation chosen", "share of placements, stacked; hover for each", stackedSpec("rot", ROTATIONS));
+    addChart(r, "Column chosen (leftmost cell of the piece)", "share of placements, stacked; hover for each", stackedSpec("col", COLUMNS));
+    r = row();
+    addChart(r, "Speed: frames per placement", "1 = drops at once; every turn and sidestep costs a frame while gravity pulls", speedSpec);
+    addChart(r, "Board at game over", "", surfaceSpec);
+  }
 
-  section(main, "THE MODEL'S BOARDS AT GAME OVER", D.boards.kind === "greedy" ? "real" : "train", D.boards.kind === "greedy" ? "oldest left · holes in red · ★ best model · click one to see that test's games" : "from the training log (this run did not record the model's own)");
+  section(main, "THE MODEL'S BOARDS AT GAME OVER", D.boards.kind === "greedy" ? "real" : "train", D.boards.kind === "greedy" ? "oldest left · holes in red · ★ best model · click one to see that test's games" : "from the training log: no greedy test has run yet");
   main.appendChild(el("div", "boards", "")).id = "strip";
   const st = el("h2", "real"); st.id = "selected-title"; main.appendChild(st);
   const big = el("div", "boards big"); big.id = "selected"; main.appendChild(big);
 
-  section(main, "WHILE TRAINING", "train", "exploring, weights changing: looks better than the model is · reward per 1000 steps");
+  section(main, "WHILE TRAINING", "train", "exploring, weights changing: looks better than the model is · reward per 1000 pieces");
   r = row("four");
   addChart(r, "Total reward", "", totalSpec);
   addChart(r, "Reward by term", "", termsSpec);
@@ -242,7 +246,7 @@ function render(data) {
   D = data;
   $("best").textContent = D.head.best || ""; $("latest").textContent = D.head.latest || ""; $("info").textContent = D.head.info || "";
   const st = $("status"); st.textContent = D.head.status ? "● " + D.head.status.text : ""; st.style.color = D.head.status ? D.head.status.color : MUTED;
-  const key = [D.has_detail, D.has_err, D.others.map((o) => o.name).join(), D.boards.kind, !!D.log.q, !!D.log.loss, Object.keys(D.log.terms).join()].join("|");
+  const key = [D.g.step.length > 0, D.others.map((o) => o.name).join(), D.boards.kind, !!D.log.q, !!D.log.loss, Object.keys(D.log.terms).join()].join("|");
   if (key !== layoutKey) { layoutKey = key; layout(); } else charts.forEach(update);
   renderBoards();
   $("footer").textContent = `data from ${D.generated} · refreshes every 15 s`;

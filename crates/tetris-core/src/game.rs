@@ -52,6 +52,30 @@ pub enum Action {
 
 pub const NUM_ACTIONS: usize = 7;
 
+/// Placements: 4 rotation states x `W` columns. Placement number = `rot * W + col`, where `col` is the leftmost board column the
+/// piece occupies (not its 4x4 box), so it is always in `0..W`. Rotation states that repeat an earlier shape are never legal.
+pub const NUM_PLACEMENTS: usize = 4 * W;
+
+/// Placement number of rotation state `rot` with its leftmost cell in column `col`.
+pub const fn placement(rot: u8, col: u8) -> usize {
+    rot as usize * W + col as usize
+}
+
+/// The other way round: `(rot, col)` of a placement number.
+pub const fn split_placement(p: usize) -> (u8, u8) {
+    ((p / W) as u8, (p % W) as u8)
+}
+
+/// The key presses that turn a piece into rotation state `rot`.
+fn turns(rot: u8) -> &'static [Action] {
+    match rot {
+        0 => &[],
+        1 => &[Action::RotateCw],
+        2 => &[Action::RotateCw, Action::RotateCw],
+        _ => &[Action::RotateCcw],
+    }
+}
+
 impl Action {
     pub fn from_u8(a: u8) -> Option<Action> {
         Some(match a {
@@ -234,6 +258,93 @@ impl Game {
         self.cur.row += self.drop_distance();
     }
 
+    /// Leftmost board column of the falling piece's cells.
+    fn left_col(&self) -> i8 {
+        let p = self.cur;
+        piece::cells(p.kind, p.rot).iter().map(|&(_, c)| p.col + c).min().unwrap_or(p.col)
+    }
+
+    /// One sideways frame; false if the piece did not move (wall or block) or landed.
+    fn slide(&mut self, action: Action) -> bool {
+        let before = self.cur.col;
+        self.advance(action) && self.cur.col != before
+    }
+
+    /// One frame with `action`; false if the piece locked or the game ended in it (so the piece is no longer in the air).
+    fn advance(&mut self, action: Action) -> bool {
+        let info = self.step(action);
+        !info.locked && !info.done
+    }
+
+    /// Turn and slide a copy of the game so the falling piece is in rotation state `rot` with its leftmost cell in column `col`,
+    /// ready for a hard drop. Returns that copy and the frames it took. Every frame is a real `step`, so gravity pulls the piece
+    /// down meanwhile and wall kicks apply; if it lands before it is there, or something blocks it, the placement is not
+    /// possible (`None`). Tucking a piece under an overhang is not attempted.
+    fn approach(&self, rot: u8, col: u8) -> Option<(Game, Vec<Action>)> {
+        if self.done || rot >= 4 || col as usize >= W || !piece::is_distinct_rotation(self.cur.kind, rot) {
+            return None;
+        }
+        let mut g = self.clone();
+        let mut frames = Vec::new();
+        for &turn in turns(rot) {
+            if !g.advance(turn) {
+                return None;
+            }
+            frames.push(turn);
+        }
+        if g.cur.rot != rot {
+            return None; // a turn found no room
+        }
+        while g.left_col() != col as i8 {
+            let action = if g.left_col() > col as i8 { Action::Left } else { Action::Right };
+            if !g.slide(action) {
+                return None;
+            }
+            frames.push(action);
+        }
+        Some((g, frames))
+    }
+
+    /// The frames a player needs to put the falling piece at placement (`rot`, `col`): the turns, the sideways moves, then the
+    /// hard drop. `None` if it cannot be done (see `approach`).
+    pub fn plan(&self, rot: u8, col: u8) -> Option<Vec<Action>> {
+        let (_, mut frames) = self.approach(rot, col)?;
+        frames.push(Action::HardDrop);
+        Some(frames)
+    }
+
+    /// Which of the `NUM_PLACEMENTS` placements `plan` can do right now. Always at least one while the game is running
+    /// (the piece where it spawned). Same answer as calling `plan` for each, found in one sweep per rotation.
+    pub fn legal_placements(&self) -> [bool; NUM_PLACEMENTS] {
+        let mut legal = [false; NUM_PLACEMENTS];
+        if self.done {
+            return legal;
+        }
+        for rot in (0..4).filter(|&r| piece::is_distinct_rotation(self.cur.kind, r)) {
+            let mut turned = self.clone();
+            if !turns(rot).iter().all(|&t| turned.advance(t)) || turned.cur.rot != rot {
+                continue;
+            }
+            legal[placement(rot, turned.left_col() as u8)] = true;
+            for side in [Action::Left, Action::Right] {
+                let mut g = turned.clone();
+                while g.slide(side) {
+                    legal[placement(rot, g.left_col() as u8)] = true;
+                }
+            }
+        }
+        legal
+    }
+
+    /// Carry out `plan(rot, col)` for real. Returns what the last frame (the drop) did and how many frames the whole
+    /// placement took, or `None` (the game is not touched) if the placement is not possible.
+    pub fn place(&mut self, rot: u8, col: u8) -> Option<(StepInfo, u32)> {
+        let (mut g, frames) = self.approach(rot, col)?;
+        let info = g.step(Action::HardDrop);
+        *self = g;
+        Some((info, frames.len() as u32 + 1))
+    }
+
     /// Advance one frame with `action`.
     pub fn step(&mut self, action: Action) -> StepInfo {
         let mut info = StepInfo::default();
@@ -304,11 +415,6 @@ impl Game {
     /// Write the falling piece into `out`, a zeroed buffer of `H * W` bytes, without making a copy of the board.
     pub fn write_piece(&self, out: &mut [u8]) {
         self.stamp(out, 0);
-    }
-
-    /// Write the ghost (where a hard drop would land the piece) into `out`, a zeroed buffer of `H * W` bytes.
-    pub fn write_ghost(&self, out: &mut [u8]) {
-        self.stamp(out, self.drop_distance());
     }
 
     /// The falling piece on the visible board: its cells hold kind + 1, everything else 0.

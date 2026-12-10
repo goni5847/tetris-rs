@@ -4,6 +4,8 @@
 //! Every state is a 4x4 box of `#` (filled) and `.` (empty). Pieces I and O live in the full 4x4 box; the other five
 //! live in the top-left 3x3 of it (their rotation pivot is the centre of that 3x3).
 
+use std::sync::LazyLock;
+
 /// Piece kinds in the order I, O, T, S, Z, J, L. A cell of piece `k` is stored on the board as `k + 1`.
 pub const I: u8 = 0;
 pub const O: u8 = 1;
@@ -108,4 +110,23 @@ static CELLS: [[[(i8, i8); 4]; 4]; KINDS] = build_cells();
 #[inline]
 pub fn cells(kind: u8, rot: u8) -> [(i8, i8); 4] {
     CELLS[kind as usize][(rot & 3) as usize]
+}
+
+/// The filled cells shifted so that the top-left corner of their bounding box is `(0, 0)`, in a fixed order.
+fn normalized(kind: u8, rot: u8) -> [(i8, i8); 4] {
+    let cs = cells(kind, rot);
+    let top = cs.iter().map(|&(r, _)| r).min().unwrap_or(0);
+    let left = cs.iter().map(|&(_, c)| c).min().unwrap_or(0);
+    let mut out = cs.map(|(r, c)| (r - top, c - left));
+    out.sort();
+    out
+}
+
+/// For every piece and rotation state: does it look different from every earlier state of the same piece (O has 1 such state,
+/// I S Z have 2, T J L have 4)? The others are the same shape again, so a placement in them would duplicate an earlier one.
+static DISTINCT: LazyLock<[[bool; 4]; KINDS]> =
+    LazyLock::new(|| std::array::from_fn(|k| std::array::from_fn(|r| (0..r).all(|e| normalized(k as u8, e as u8) != normalized(k as u8, r as u8)))));
+
+pub fn is_distinct_rotation(kind: u8, rot: u8) -> bool {
+    DISTINCT[kind as usize][(rot & 3) as usize]
 }
