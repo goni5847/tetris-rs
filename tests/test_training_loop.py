@@ -22,7 +22,7 @@ from training.train import GREEDY_KEYS, SELECT_SEED, train  # noqa: E402
 def tiny_run(**settings):
     """Train ~300 steps with 4 boards into a temporary runs/ folder; returns (run_dir, config)."""
     base = dict(name="test", steps=300, n_envs=4, batch=32, buffer_size=500, learn_start=100, target_every=50,
-                log_every=100, eval_every=150, eval_steps=60)
+                log_every=100, eval_every=150, eval_steps=60, eval_games=0)
     cfg = Config(**{**base, **settings})
     runs.ROOT = tempfile.mkdtemp()  # train() and runs.create() write under runs.ROOT
     return train(cfg), cfg
@@ -51,6 +51,16 @@ def test_evaluate_and_training_use_the_same_test():
     recorded = runs.read_json(runs.path(run_dir, runs.CONFIG))["final_greedy"]["reloaded"]
     result = evaluate(load(run_dir, "final"), cfg.eval_steps, SELECT_SEED)
     assert {k: result[k] for k in GREEDY_KEYS if k != "end_boards"} == recorded
+
+
+def test_evaluate_waits_for_min_games():
+    """With min_games the test plays on past `steps` until enough games have ended, up to max_steps; without it nothing changes."""
+    model = build_model()
+    short = evaluate(model, 20, 123, eps=1.0)
+    long = evaluate(model, 20, 123, eps=1.0, min_games=short["games_ended"] + 50, max_steps=2000)
+    assert long["steps"] > 20 and long["games_ended"] >= short["games_ended"] + 50
+    assert evaluate(model, 20, 123, eps=1.0, min_games=10**9, max_steps=30)["steps"] == 30  # the cap holds
+    assert evaluate(model, 20, 123, eps=1.0, min_games=1)["steps"] == 20  # already satisfied: same test as before
 
 
 def test_evaluate_is_deterministic_and_eps_zero_is_pure_greedy():

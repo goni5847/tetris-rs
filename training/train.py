@@ -62,7 +62,7 @@ def greedy_check(model, cfg):
 
     The training log is collected while exploring and while the weights keep changing, so it can look better than the
     model you get at the end; this is the same test `make eval` runs, so the two always agree."""
-    r = evaluate(model, cfg.eval_steps, seed=SELECT_SEED)
+    r = evaluate(model, cfg.eval_steps, seed=SELECT_SEED, min_games=cfg.eval_games, max_steps=cfg.eval_max_steps)
     return {k: r[k] for k in GREEDY_KEYS}
 
 
