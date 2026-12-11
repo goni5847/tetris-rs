@@ -261,9 +261,12 @@ def main():
         while True:
             stamp = (os.stat(log).st_mtime_ns if os.path.exists(log) else 0, size(runs.GREEDY))
             if stamp != seen and stamp[0]:
-                seen = stamp
-                if len(load(log)["step"]):
-                    write_data(run_dir)
+                try:
+                    if len(load(log)["step"]):
+                        write_data(run_dir)
+                    seen = stamp
+                except (ValueError, OSError):
+                    pass  # caught the log in the middle of a write: try again on the next round
             time.sleep(MIN_REDRAW)
     except KeyboardInterrupt:
         pass

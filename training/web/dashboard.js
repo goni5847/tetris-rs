@@ -5,8 +5,8 @@ const COLORS = ["#2f7de1", "#f08c1a", "#1f9d63", "#e5484d", "#7c5cd6", "#c79a0b"
 const REF_COLORS = ["#2f7de1", "#7c5cd6", "#0f8b8d"];
 const ROTATIONS = ["rotation 0 (as spawned)", "rotation 1 (clockwise)", "rotation 2 (upside down)", "rotation 3 (counter-clockwise)"];
 const COLUMNS = Array.from({ length: 10 }, (_, c) => "column " + c);
-// piece colours (I O T S Z J L); index 0 empty, 8 = an enclosed hole
-const BOARD = ["#f2f4f7", "#2fb5d6", "#f2c230", "#9b5de5", "#3ab56b", "#e5484d", "#3b6fe0", "#f08c1a", "#f9b4b4"];
+// piece colours (I O T S Z J L); index 0 empty
+const BOARD = ["#f2f4f7", "#2fb5d6", "#f2c230", "#9b5de5", "#3ab56b", "#e5484d", "#3b6fe0", "#f08c1a"];
 const dpr = () => window.devicePixelRatio || 1;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
@@ -81,12 +81,11 @@ function build(chart) {
     legend: { live: opts.live !== false },
     hooks: {
       drawClear: [exploreHook, ...(hooks.drawClear || [])], draw: hooks.draw || [],
-      setScale: [(u, key) => { if (key === "x") { const s = u.scales.x; if (chart.xrange && (s.min !== chart.xrange[0] || s.max !== chart.xrange[1])) zoomed.add(chart); } }],
+      setSelect: [(u) => { if (u.select.width > 0) zoomed.add(chart); }],  // only a drag by the user is a zoom; new data also moves the axis
     },
     bands: opts.bands,
   };
   chart.u = new uPlot(o, data, chart.box);
-  chart.xrange = [chart.u.scales.x.min, chart.u.scales.x.max];
   zoomed.delete(chart);
   chart.u.over.addEventListener("click", () => selectNearest(chart.u));
   chart.u.over.addEventListener("dblclick", () => { chart.u.setData(chart.data, true); zoomed.delete(chart); });
@@ -96,7 +95,7 @@ function update(chart) {
   const { data } = chart.spec(D);
   chart.data = data;
   if (zoomed.has(chart)) { const s = chart.u.scales.x, [a, b] = [s.min, s.max]; chart.u.setData(data, false); chart.u.setScale("x", { min: a, max: b }); }
-  else { chart.u.setData(data, true); chart.xrange = [chart.u.scales.x.min, chart.u.scales.x.max]; }
+  else chart.u.setData(data, true);
 }
 
 // ---------------------------------------------------------------- specs
@@ -164,7 +163,7 @@ function drawBoard(canvas, b, markHoles) {
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
     let v = b.board[r][c];
     if (v > 0) seen[c] = true;
-    else if (seen[c]) { holes++; if (markHoles) v = 8; }
+    else if (seen[c]) { holes++; if (markHoles) { ctx.strokeStyle = REAL; ctx.lineWidth = 2; ctx.strokeRect(c * cell + 2, r * cell + 2, cell - 5, cell - 5); } }  // a hole stays empty, outlined in red
     if (v > 0) { ctx.fillStyle = BOARD[v]; ctx.fillRect(c * cell, r * cell, cell - 1, cell - 1); }
   }
   return holes;
