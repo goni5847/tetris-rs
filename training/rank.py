@@ -59,7 +59,7 @@ def candidates(run_dir, cfg, top):
     return found
 
 
-def rank(run_dir, top=4, games=5000, max_steps=60_000, say=print):
+def rank(run_dir, top=4, games=5000, max_steps=150_000, say=print):
     cfg = runs.read_json(runs.path(run_dir, runs.CONFIG))
     rows, results = [], {}
     for step, file, trained in candidates(run_dir, cfg, top):
@@ -92,7 +92,7 @@ def main():
     ap.add_argument("run", nargs="?", help="run folder name or path (default: latest)")
     ap.add_argument("--top", type=int, default=4, help="checkpoints to re-test, besides the final model [default: %(default)s]")
     ap.add_argument("--games", type=int, default=5000, help="games each candidate plays at least [default: %(default)s]")
-    ap.add_argument("--max-steps", type=int, default=60_000, help="pieces per board at most [default: %(default)s]")
+    ap.add_argument("--max-steps", type=int, default=150_000, help="pieces per board at most [default: %(default)s]")
     args = ap.parse_args()
     run_dir = runs.resolve(args.run)
     if not runs.is_placement(runs.read_json(runs.path(run_dir, runs.CONFIG))):

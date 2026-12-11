@@ -31,7 +31,7 @@ class Config:
     eval_every: int = setting(50_000, "iterations between greedy tests of the live model (each also saves a checkpoint, and the best-scoring one becomes best.keras); 0 = only at the end")
     eval_steps: int = setting(12_000, "pieces each board gets in those greedy tests (64 boards, no random actions); must be long enough that good models do not survive the whole test (see first_death_pieces)")
     eval_games: int = setting(2_000, "a greedy test keeps playing past eval_steps until this many games have ended, so the noise stays the same however well the model survives (0 = fixed length only)")
-    eval_max_steps: int = setting(60_000, "upper limit for a greedy test that waits for eval_games, in pieces per board (a model that survives longer than this is cut off)")
+    eval_max_steps: int = setting(150_000, "upper limit for a greedy test that waits for eval_games, in pieces per board (a model that survives longer than this is cut off)")
     double_dqn: bool = setting(True, "use Double DQN: less over-optimistic value estimates")
     eps_min: float = setting(0.01, "lowest chance of a random action; it falls from 1 to this over the first part of training")
     eps_decay: float = setting(0.5, "fraction of training over which the random-action chance falls from 1 to eps_min")

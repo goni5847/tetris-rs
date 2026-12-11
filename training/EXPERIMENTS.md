@@ -202,7 +202,7 @@ For reference, run 3 `check` (lr 1e-3, target 500, death 1): its best checkpoint
   lines of a test no longer separates strong models; survival does. `keep_best` now picks the model with the most pieces per game, and the greedy test
   records `first_death_pieces` (mean pieces until each board's first game over, capped at the test length) and `boards_survived`.
   Games are still ending often (about 7 per board in a 6000-piece test), so the per-game numbers were not badly cut off. Defaults: `--eval-steps` 12000, `--eval-every` 50000.
-- **Greedy tests wait for a number of finished games** (`--eval-games` 2000, `--eval-max-steps` 60000; `--eval-steps` is now the minimum length). A fixed length
+- **Greedy tests wait for a number of finished games** (`--eval-games` 2000, `--eval-max-steps` 150000; `--eval-steps` is now the minimum length). A fixed length
   gives fewer finished games the longer the model survives, so the test got noisier as the model improved (about 1000 games at 750 pieces per game,
   about 250 at 3000). Now the noise stays about constant; the price is longer tests for strong models. Tests recorded before this change used a fixed length.
 - **Final re-ranking of the best model** (`training/rank.py`, runs at the end of every run: `--rank-top 4 --rank-games 5000`; `make rank RUN=<folder>` for any
