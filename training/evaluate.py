@@ -23,6 +23,13 @@ from .model import load
 
 
 KEEP_BOARDS = 3  # game-over boards kept per test, for the dashboard
+MAX_FRAMES = 255  # a placement takes a handful of frames; longer ones are counted as this many
+
+
+def median_of(counts):
+    """Median of the values 0..len(counts)-1 where value k occurs counts[k] times (what np.median gives on the expanded list)."""
+    cum, n = np.cumsum(counts), counts.sum()
+    return (np.searchsorted(cum, (n - 1) // 2 + 1) + np.searchsorted(cum, n // 2 + 1)) / 2
 
 
 def evaluate(model, steps, seed, envs=64, eps=0.0, min_games=0, max_steps=None):
@@ -35,7 +42,7 @@ def evaluate(model, steps, seed, envs=64, eps=0.0, min_games=0, max_steps=None):
     obs = env.reset()
     mask = env.placements()
     picks = np.zeros(tetris.NUM_PLACEMENTS)
-    frames = []  # frames each placement took: turns + sideways moves + the drop
+    frame_counts = np.zeros(MAX_FRAMES + 1, np.int64)  # how many placements took k frames (turns + sideways moves + the drop): a histogram, not a list that grows with the test
     deaths = lines = 0
     first_death = np.full(envs, -1)  # pieces a board survived before its first game over; -1 until it dies, then (at the end) the test length if it never did
     game_scores, game_lines = [], []
@@ -49,10 +56,10 @@ def evaluate(model, steps, seed, envs=64, eps=0.0, min_games=0, max_steps=None):
         obs, info = env.step_place(a.astype(np.uint8))
         mask = env.placements()
         picks += np.bincount(a, minlength=tetris.NUM_PLACEMENTS)
-        frames.append(info["frames"])
+        frame_counts += np.bincount(np.minimum(info["frames"], MAX_FRAMES), minlength=MAX_FRAMES + 1)
         deaths += int(info["done"].sum())
         t += 1
-        first_death = np.where(info["done"] & (first_death < 0), t, first_death)
+        first_death[info["done"] & (first_death < 0)] = t
         lines += int(info["lines"].sum())
         game_scores += info["episode_score"][info["done"]].tolist()
         game_lines += info["episode_lines"][info["done"]].tolist()
@@ -66,20 +73,19 @@ def evaluate(model, steps, seed, envs=64, eps=0.0, min_games=0, max_steps=None):
     steps = t  # what was actually played: `steps`, or more when waiting for `min_games`
     survived = first_death < 0
     first_death[survived] = steps
-    frames = np.concatenate(frames)
     pieces = steps * envs
     r = lambda x: round(float(x), 2)
     sem = lambda v: r(np.std(v, ddof=1) / np.sqrt(len(v))) if len(v) > 1 else None  # standard error of the mean over finished games
     rotation_pct, column_pct = placement_share(picks)
     return {
         "steps": steps, "envs": envs, "pieces": pieces, "seed": seed, "eps": eps, "games_ended": deaths, "lines": lines,
-        # None: no game ended, too few steps. A good agent may never end one, so lines per 1000 pieces is the number to compare.
+        # None: no game ended, the test was too short (or capped by max_steps): see boards_survived and first_death_pieces.
         "lines_per_game": r(lines / deaths) if deaths else None, "pieces_per_game": r(pieces / deaths) if deaths else None,
         "score_mean": r(np.mean(game_scores)) if game_scores else None, "score_sem": sem(game_scores), "lines_sem": sem(game_lines),
         # Games that outlast the test are cut off, so the per-game numbers above only count the unlucky ones and understate a strong model.
         # These two do not: the mean is a lower bound (a surviving board counts as `steps`), and it stops growing only when the test is too short.
         "first_death_pieces": r(first_death.mean()), "boards_survived": int(survived.sum()),
-        "frames_per_placement_mean": r(frames.mean()), "frames_per_placement_median": r(np.median(frames)),
+        "frames_per_placement_mean": r(frame_counts @ np.arange(MAX_FRAMES + 1) / frame_counts.sum()), "frames_per_placement_median": r(median_of(frame_counts)),
         "rotation_pct": [r(v) for v in rotation_pct], "column_pct": [r(v) for v in column_pct],
         **dict(zip(("end_holes", "end_height", "end_bumpiness"), [r(v) for v in np.mean(end_stats, axis=0)] if end_stats else [None] * 3)),
         "end_boards": end_boards,

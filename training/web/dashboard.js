@@ -40,7 +40,7 @@ function exploreHook(u) {
 
 // error bars (±1 standard error) and the gold star of the best model, for the greedy series `si`
 // `prefix` "ema_" draws the smoothed weights' series in blue; only the live series ("") gets the rings and, if it is the chosen kind, the star
-function greedyHook(si, key, prefix = "", color = REAL) {
+function greedyHook(key, prefix = "", color = REAL) {
   return (u) => {
     const g = D.g, sem = g[prefix + key + "_sem"], ctx = u.ctx, r = dpr(), vals = g[prefix + key];
     if (!vals) return;
@@ -114,11 +114,11 @@ function modelSpec(key, label) {
     D.others.forEach((o, i) => { tables.push([o.step, o[key]]); series.push(line(o.name, REF_COLORS[i % 3] + "aa", { width: 1.4 })); });
     tables.push([D.log.step, D.log[key]]); series.push(line("training log", GREY, { width: 2 }));
     tables.push([D.g.step, D.g[key]]); series.push(line("greedy test (live weights)", REAL, { width: 2.2, points: { show: true, size: 8, fill: REAL, stroke: REAL } }));
-    const gi = series.length, draws = [(u) => greedyHook(gi, key)(u)];
+    const draws = [greedyHook(key)];
     const ema = D.g["ema_" + key];
-    if (ema && ema.some((v) => v != null)) {  // the smoothed copy of the weights, tested at the same moments
+    if (D.has_ema && ema) {  // the smoothed copy of the weights, tested at the same moments
       tables.push([D.g.step, ema]); series.push(line("greedy test (smoothed weights, ema)", COLORS[0], { width: 2.2, points: { show: true, size: 7, fill: COLORS[0], stroke: COLORS[0] } }));
-      const ei = series.length; draws.push((u) => greedyHook(ei, key, "ema_", COLORS[0])(u));
+      draws.push(greedyHook(key, "ema_", COLORS[0]));
     }
     return { data: join(tables), series, hooks: { draw: draws } };
   };
@@ -273,7 +273,7 @@ function render(data) {
   D = data;
   $("best").textContent = D.head.best || ""; $("latest").textContent = D.head.latest || ""; $("info").textContent = D.head.info || "";
   const st = $("status"); st.textContent = D.head.status ? "● " + D.head.status.text : ""; st.style.color = D.head.status ? D.head.status.color : MUTED;
-  const key = [!!D.rank, D.g.ema_ppg.some((v) => v != null), D.g.step.length > 0, D.others.map((o) => o.name).join(), D.boards.kind, !!D.log.q, !!D.log.loss, Object.keys(D.log.terms).join()].join("|");
+  const key = [!!D.rank, D.has_ema, D.g.step.length > 0, D.others.map((o) => o.name).join(), D.boards.kind, !!D.log.q, !!D.log.loss, Object.keys(D.log.terms).join()].join("|");
   if (key !== layoutKey) { layoutKey = key; layout(); } else charts.forEach(update);
   renderBoards();
   $("footer").textContent = `data from ${D.generated} · refreshes every 15 s`;

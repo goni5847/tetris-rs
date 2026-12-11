@@ -222,7 +222,6 @@ For reference, run 3 `check` (lr 1e-3, target 500, death 1): its best checkpoint
 - **Result of `placing-1m-eps02`, re-test on 5000 fresh games each:** final model 1420 +- 20 pieces per game, step 700k 1364 +- 19 (tied), 600k 1281, 800k 1101, 900k 1047.
   The training test had 700k at 1873: the peak was luck. The run improved on `placing-500k` (about 800-900), but did not improve over its second half.
 - **Next run:** `--buffer-size 2000000` on the same settings as `placing-1m-eps02` (seed 2, eps-decay 0.2), with the smoothed weights measured. The buffer held only about 3,100 steps of 1M.
-- **Next run:** 1M steps with `--eps-decay 0.2` (epsilon at its floor by step 200k instead of 500k). Everything else as in `placing-500k`.
 
 ## Ideas for later runs (one change per run, so the effect can be attributed)
 

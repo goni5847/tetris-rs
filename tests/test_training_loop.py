@@ -84,7 +84,8 @@ def test_rank_marks_ties_by_two_standard_errors():
 
 
 def test_rank_picks_the_winner_on_fresh_boards_and_writes_it_down():
-    from training.rank import RANK, RANK_SEED, rank, sem, survival
+    from training.rank import RANK_SEED, rank
+    from training.runs import RANK, survival, survival_sem as sem
     run_dir, cfg = tiny_run(rank_top=2, rank_games=30)  # the run ranks itself at the end
     out = runs.read_json(runs.path(run_dir, RANK))
     assert [(c["kind"], c["step"]) for c in out["candidates"]] == [("live", 150), ("live", cfg.steps), ("ema", 150), ("ema", cfg.steps)]

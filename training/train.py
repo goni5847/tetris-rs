@@ -27,7 +27,7 @@ import tetris
 
 from . import config
 from . import runs
-from .runs import SELECT_SEED  # noqa: F401  (re-exported: tests import it from here)
+from .runs import SELECT_SEED, survival  # noqa: F401  (re-exported: tests import them from here)
 from .features import INPUT_DIM, encode, legal_only, placement_share, random_legal, surface
 from .evaluate import evaluate
 from .rank import rank
@@ -64,6 +64,11 @@ def ema_update(avg, weights, decay):
         a += (1 - decay) * w
 
 
+def with_ema(record, g_ema):
+    """A greedy_eval.jsonl record, with the smoothed weights' test in its `ema` field when there is one."""
+    return {**record, "ema": g_ema} if g_ema else record
+
+
 def ema_check(ema, ema_model, cfg):
     """Greedy test of the smoothed weights (without boards), or None before they exist."""
     if ema is None:
@@ -86,19 +91,16 @@ def greedy_check(model, cfg):
     return {k: r[k] for k in GREEDY_KEYS}
 
 
-def survival(g):
-    """Pieces per finished game; a test with no game over beats any that had one. Mean of the boards' first-death piece counts breaks ties."""
-    return (g["pieces"] / g["games_ended"] if g["games_ended"] else float("inf"), g["first_death_pieces"])
-
-
 def keep_best(model, g, step, best, run_dir):
-    """Keep the model that survives longest in its greedy test as best.keras. Lines cleared no longer separates strong models:
-    they clear a line every ~2.5 pieces (the maximum is 2.5), so the total is capped by the test's length; living longer is what still improves."""
-    if not best or survival(g) > survival(best):
+    """Keep the model that survives longest in its greedy test (runs.survival; the boards' mean first-death piece count breaks a tie) as best.keras.
+    Lines cleared no longer separates strong models: they clear a line every ~2.5 pieces, the most possible, so the total is capped by the
+    test's length; living longer is what still improves."""
+    key = lambda t: (survival(t), t["first_death_pieces"])
+    if not best or key(g) > key(best):
         best.clear()
         best.update(step=step, **compact(g))
         model.save(runs.path(run_dir, runs.BEST))
-        print(f"  new best model: step {step}, {g['pieces'] / max(g['games_ended'], 1):.0f} pieces per game, {g['lines']} lines in {g['pieces']} pieces", flush=True)
+        print(f"  new best model: step {step}, {survival(g):.0f} pieces per game, {g['lines']} lines in {g['pieces']} pieces", flush=True)
 
 
 def train(cfg):
@@ -115,7 +117,7 @@ def train(cfg):
     state, mask = encode(obs), env.placements()  # what the agent sees, and which placements it may pick
     keras.utils.set_random_seed(cfg.seed)  # the network's starting weights follow --seed too (before, only the games did)
     model, target = build_model(), build_model()
-    ema, ema_model = None, build_model()  # smoothed weights: start at the live ones when learning starts
+    ema, ema_model = None, build_model() if cfg.ema_decay else None  # smoothed weights: start at the live ones when learning starts
     target.set_weights(model.get_weights())
     model.compile(optimizer=keras.optimizers.Adam(cfg.lr), loss="huber")
 
@@ -196,13 +198,13 @@ def train(cfg):
         if cfg.eval_every and t and t % cfg.eval_every == 0:
             g = greedy_check(model, cfg)
             os.makedirs(runs.path(run_dir, runs.CHECKPOINTS), exist_ok=True)
-            model.save(runs.path(run_dir, f"{runs.CHECKPOINTS}/step_{t:08d}.keras"))
+            model.save(runs.checkpoint(run_dir, runs.CHECKPOINTS, t))
             g_ema = ema_check(ema, ema_model, cfg)
             if g_ema:
                 os.makedirs(runs.path(run_dir, runs.CHECKPOINTS_EMA), exist_ok=True)
-                ema_model.save(runs.path(run_dir, f"{runs.CHECKPOINTS_EMA}/step_{t:08d}.keras"))
+                ema_model.save(runs.checkpoint(run_dir, runs.CHECKPOINTS_EMA, t))
             with open(runs.path(run_dir, runs.GREEDY), "a") as f:
-                f.write(json.dumps({"step": t, "eps": eps, **g, **({"ema": g_ema} if g_ema else {})}) + "\n")
+                f.write(json.dumps(with_ema({"step": t, "eps": eps, **g}, g_ema)) + "\n")
             print(f"\n  GREEDY TEST at step {t}: " + "  ".join(f"{k} {v}" for k, v in compact(g).items() if k != "actions_pct"), flush=True)
             if g_ema:
                 print(f"  smoothed weights (ema): {g_ema['pieces_per_game']} pieces/game vs live {g['pieces_per_game']}, {g_ema['lines']} lines vs {g['lines']}", flush=True)
@@ -224,10 +226,10 @@ def train(cfg):
     if final_ema:
         ema_model.save(runs.path(run_dir, runs.MODEL_EMA))
     with open(runs.path(run_dir, runs.GREEDY), "a") as f:  # the last model is a point on the greedy curve too
-        f.write(json.dumps({"step": cfg.steps, "eps": eps, **in_memory, **({"ema": final_ema} if final_ema else {})}) + "\n")
+        f.write(json.dumps(with_ema({"step": cfg.steps, "eps": eps, **in_memory}, final_ema)) + "\n")
     print("final greedy test, model in memory:", compact(in_memory), "\nfinal greedy test, model.keras reloaded:", compact(from_disk), flush=True)
     print("best model (best.keras):", best, flush=True)
-    meta.update(finished=time.strftime("%Y-%m-%d %H:%M:%S"), final=row, final_greedy={"in_memory": compact(in_memory), "reloaded": compact(from_disk), **({"ema": final_ema} if final_ema else {})}, best=best)
+    meta.update(finished=time.strftime("%Y-%m-%d %H:%M:%S"), final=row, final_greedy=with_ema({"in_memory": compact(in_memory), "reloaded": compact(from_disk)}, final_ema), best=best)
     runs.write_json(runs.path(run_dir, runs.CONFIG), meta)
     print("saved", model_path)
     if cfg.rank_top:  # the best of many noisy tests is biased: pick the winner among the strongest candidates on fresh boards

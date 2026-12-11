@@ -83,18 +83,17 @@ def tied_with_best(g, best):
     if best is None or np.isnan(g["ppg_sem"][best]):
         return tied
     ok = ~np.isnan(g["ppg"]) & ~np.isnan(g["ppg_sem"])
-    near = g["ppg"][best] - g["ppg"] < 2 * np.hypot(g["ppg_sem"], g["ppg_sem"][best])
-    tied[ok & near] = True
+    tied[ok & runs.indistinguishable(g["ppg"], g["ppg_sem"], g["ppg"][best], g["ppg_sem"][best])] = True
     tied[best] = False
     return tied
 
 
-def learning_status(steps, rates, last=6):
+def learning_status(steps, values, last=6):
     """Is the run still improving? A heuristic on the last `last` greedy tests: fit a straight line to the metric (pieces per game).
     Returns (label, slope per 100k steps or None, colour): LEARNING if the slope is clearly up (more than 2 standard errors),
     GETTING WORSE if clearly down, PLATEAU otherwise, TOO EARLY with fewer than 4 tests."""
-    ok = ~np.isnan(rates)
-    x, y = steps[ok][-last:], rates[ok][-last:]
+    ok = ~np.isnan(values)
+    x, y = steps[ok][-last:], values[ok][-last:]
     if len(x) < 4:
         return "TOO EARLY", None, MUTED
     dx = x - x.mean()
@@ -173,21 +172,21 @@ def pick_boards(records, best_step, count=8):
 
 def headline(g, best, best_step, last, cfg, now, rank=None):
     """The text lines at the top of the page: best model, latest test, learning verdict, progress."""
-    num = lambda v, f: "-" if np.isnan(v) else format(v, f)
+    num = lambda v, f: "-" if v is None or np.isnan(v) else format(v, f)
     stats = lambda i: (f"{num(g['ppg'][i], '.0f')} ± {num(g['ppg_sem'][i], '.0f')} pieces/game  ·  {num(g['lpg'][i], '.1f')} lines/game"
                        f"  ·  score {num(g['score'][i], '.0f')}")
     head = {"best": None, "latest": None, "status": None}
     if best is not None:
         latest = len(g["step"]) - 1
         delta = "  (the best one)" if latest == best else (f"  ({g['ppg'][latest] - g['ppg'][best]:+.0f} pieces/game vs best)" if not np.isnan(g["ppg"][latest]) else "")
-        tied = int(tied_with_best(g, best).sum())
         if rank:  # the final re-test on fresh boards decided
             top = [c for c in rank["candidates"] if c["chosen"]][0]
             same = [f"{c['step'] // 1000}k{' (ema)' if c['kind'] == 'ema' else ''}" for c in rank["candidates"] if c["tied"]]
             smooth = " smoothed weights," if top["kind"] == "ema" else ""
             head["best"] = (f"BEST MODEL (step {int(best_step):,},{smooth} re-tested on {top['games']:,} fresh games):  {top['ppg']:.0f} ± {top['ppg_sem']:.0f} pieces/game  ·  "
-                            f"{num(top['lines_per_game'], '.1f') if top['lines_per_game'] is not None else '-'} lines/game" + (f"  ·  tied with {', '.join(same)}: the test cannot separate them" if same else "  ·  clearly ahead of the other candidates"))
+                            f"{num(top['lines_per_game'], '.1f')} lines/game" + (f"  ·  tied with {', '.join(same)}: the test cannot separate them" if same else "  ·  clearly ahead of the other candidates"))
         else:
+            tied = int(tied_with_best(g, best).sum())
             head["best"] = f"{'BEST MODEL' if cfg.get('finished') else 'BEST SO FAR'} (step {int(best_step):,}):  {stats(best)}" + (f"  ·  {tied} other test{'s' * (tied != 1)} within noise of it" if tied else "")
         head["latest"] = f"latest test (step {int(g['step'][latest]):,}):  {stats(latest)}{delta}"
         label, slope, color = learning_status(g["step"], g["ppg"])
@@ -218,6 +217,7 @@ def dashboard_data(d, boards=(), greedy=(), cfg=None, others=(), now=None, rank=
         best_step = g["step"][int(np.nanargmax(g["ppg"]))]
     hit = np.flatnonzero(g["step"] == best_step)
     best = int(hit[0]) if len(hit) else None
+    best_kind = (cfg.get("best") or {}).get("kind", "live")  # "ema" when the re-test chose the smoothed weights
     window = (x[1] - x[0]) * cfg.get("n_envs", 64) if len(x) > 1 else np.nan  # pieces per logging window
     sm = lambda v: smooth(np.asarray(v, float))
     terms = [k[2:] for k in d if k.startswith("r_")]  # reward terms of this run, from its own log header
@@ -230,8 +230,8 @@ def dashboard_data(d, boards=(), greedy=(), cfg=None, others=(), now=None, rank=
     return clean({
         "generated": time.strftime("%H:%M:%S", time.localtime(now)) if now else time.strftime("%H:%M:%S"),
         "head": headline(g, best, best_step, {k: v[-1] for k, v in d.items()}, cfg, now, rank),
-        "rank": rank, "tied": tied_with_best(g, best) if (cfg.get("best") or {}).get("kind", "live") == "live" else np.zeros(len(g["step"]), bool),
-        "best_kind": (cfg.get("best") or {}).get("kind", "live"),
+        "rank": rank, "best_kind": best_kind, "has_ema": bool(np.any(~np.isnan(g["ema_ppg"]))),
+        "tied": tied_with_best(g, best if best_kind == "live" else None),  # ties are read off the live curve, so they only exist when it holds the best
         "best_step": best_step,
         "explore_end": cfg["steps"] * cfg.get("eps_decay", 0.5) * (1 - cfg.get("eps_min", 0.01)) if cfg.get("steps") else None,
         "g": {k: g[k] for k in ("step", "ppg", "ppg_sem", "lpg", "lpg_sem", "score", "score_sem", "rate", "rate_sem",
@@ -257,10 +257,10 @@ def page_html():
 
 def write_data(run_dir, now=None):
     """Turn the run's files into <run>/data.js (atomically: the page never reads half a file)."""
-    cfg_file = runs.path(run_dir, runs.CONFIG)
+    cfg_file, rank_file = runs.path(run_dir, runs.CONFIG), runs.path(run_dir, runs.RANK)
     data = dashboard_data(load(runs.path(run_dir, runs.LOG)), runs.read_jsonl(runs.path(run_dir, runs.BOARDS)),
                           runs.read_jsonl(runs.path(run_dir, runs.GREEDY)), runs.read_json(cfg_file) if os.path.exists(cfg_file) else {},
-                          previous_runs(run_dir), now, runs.read_json(runs.path(run_dir, "rank.json")) if os.path.exists(runs.path(run_dir, "rank.json")) else None)
+                          previous_runs(run_dir), now, runs.read_json(rank_file) if os.path.exists(rank_file) else None)
     out = runs.path(run_dir, DATA)
     with open(out + ".tmp", "w") as f:
         f.write("window.TETRIS_DATA = " + json.dumps(data) + ";\n")

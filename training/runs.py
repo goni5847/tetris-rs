@@ -22,6 +22,7 @@ import time
 # file names inside a run folder: the one place that knows the layout
 CONFIG, MODEL, LOG, BOARDS, EVALS = "config.json", "model.keras", "training_log.csv", "training_log_boards.jsonl", "evals.jsonl"
 GREEDY, CHECKPOINTS, BEST = "greedy_eval.jsonl", "checkpoints", "best.keras"
+RANK = "rank.json"
 MODEL_EMA, CHECKPOINTS_EMA = "model_ema.keras", "checkpoints_ema"  # the smoothed copy of the weights (training/train.py `ema_decay`) and its checkpoints
 
 ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "runs")  # <repo>/runs
@@ -66,6 +67,27 @@ def path(run_dir, name):
     return os.path.join(run_dir, name)
 
 
+def checkpoint(run_dir, folder, step):
+    """File of the model saved at `step` in CHECKPOINTS or CHECKPOINTS_EMA."""
+    return path(run_dir, f"{folder}/step_{step:08d}.keras")
+
+
+def survival(g):
+    """Pieces per finished game of a greedy-test record (infinite if no game ended: it outlived the test). The number that picks the best model."""
+    return g["pieces"] / g["games_ended"] if g["games_ended"] else float("inf")
+
+
+def survival_sem(g):
+    """Its standard error: game over is a rare event of roughly constant chance per piece, so the count of games limits the precision
+    (relative error 1/sqrt(games)). None if no game ended."""
+    return survival(g) / g["games_ended"] ** 0.5 if g["games_ended"] else None
+
+
+def indistinguishable(ppg, sem, best_ppg, best_sem):
+    """Is a test (or an array of them) closer to the best than 2 standard errors of the difference? Works on numbers and numpy arrays."""
+    return best_ppg - ppg < 2 * (sem ** 2 + best_sem ** 2) ** 0.5
+
+
 def is_placement(cfg):
     """Was this run (its config.json as a dict) trained with placements, a piece per step? Older runs played frame by frame:
     their numbers are per frame."""
@@ -88,8 +110,7 @@ def greedy_stats(g, cfg):
     rate = 1000 * lines / total
     # games are what vary, so the rate gets the same relative error as lines per game; without it, the counting error
     rate_sem = rate * lpg_sem / lpg if lpg and lpg_sem is not None else 1000 * lines ** 0.5 / total
-    games = g.get("games_ended")
-    ppg_sem = g["pieces_per_game"] / games ** 0.5 if games and g.get("pieces_per_game") else None  # games ended is a count: relative error 1/sqrt(n)
+    ppg_sem = survival_sem(g) if g.get("games_ended") else None
     return {"rate": rate, "rate_sem": rate_sem, "lpg": lpg, "lpg_sem": lpg_sem, "ppg": g.get("pieces_per_game"), "ppg_sem": ppg_sem,
             "score": g.get("score_mean"), "score_sem": g.get("score_sem")}
 
