@@ -39,26 +39,28 @@ function exploreHook(u) {
 }
 
 // error bars (±1 standard error) and the gold star of the best model, for the greedy series `si`
-function greedyHook(si, key) {
+// `prefix` "ema_" draws the smoothed weights' series in blue; only the live series ("") gets the rings and, if it is the chosen kind, the star
+function greedyHook(si, key, prefix = "", color = REAL) {
   return (u) => {
-    const g = D.g, sem = g[key + "_sem"], ctx = u.ctx, r = dpr();
-    ctx.save(); ctx.strokeStyle = REAL; ctx.lineWidth = 1.3 * r;
+    const g = D.g, sem = g[prefix + key + "_sem"], ctx = u.ctx, r = dpr(), vals = g[prefix + key];
+    if (!vals) return;
+    ctx.save(); ctx.strokeStyle = color; ctx.lineWidth = 1.3 * r;
     g.step.forEach((s, i) => {
-      const v = g[key][i], e = sem && sem[i];
+      const v = vals[i], e = sem && sem[i];
       if (v == null || e == null) return;
       const x = u.valToPos(s, "x", true), y1 = u.valToPos(v - e, "y", true), y2 = u.valToPos(v + e, "y", true), c = 4 * r;
       ctx.beginPath(); ctx.moveTo(x, y1); ctx.lineTo(x, y2); ctx.moveTo(x - c, y1); ctx.lineTo(x + c, y1); ctx.moveTo(x - c, y2); ctx.lineTo(x + c, y2); ctx.stroke();
     });
     ctx.restore();
-    if (key === "ppg" && D.tied) {  // hollow gold ring: this test cannot be told apart from the best one
+    if (prefix === "" && key === "ppg" && D.tied) {  // hollow gold ring: this test cannot be told apart from the best one
       ctx.save(); ctx.strokeStyle = GOLD; ctx.lineWidth = 2 * r;
       g.step.forEach((s, i) => { if (D.tied[i] && g[key][i] != null) { ctx.beginPath(); ctx.arc(u.valToPos(s, "x", true), u.valToPos(g[key][i], "y", true), 9 * r, 0, 2 * Math.PI); ctx.stroke(); } });
       ctx.restore();
     }
-    const b = g.step.indexOf(D.best_step);
-    if (b >= 0 && g[key][b] != null) {
+    const b = D.best_kind === (prefix ? "ema" : "live") ? g.step.indexOf(D.best_step) : -1;
+    if (b >= 0 && vals[b] != null) {
       ctx.save(); ctx.font = `${26 * r}px system-ui`; ctx.fillStyle = GOLD; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-      ctx.strokeStyle = "#fff"; ctx.lineWidth = 3 * r; const x = u.valToPos(g.step[b], "x", true), y = u.valToPos(g[key][b], "y", true);
+      ctx.strokeStyle = "#fff"; ctx.lineWidth = 3 * r; const x = u.valToPos(g.step[b], "x", true), y = u.valToPos(vals[b], "y", true);
       ctx.strokeText("★", x, y); ctx.fillText("★", x, y); ctx.restore();
     }
   };
@@ -111,9 +113,14 @@ function modelSpec(key, label) {
     const tables = [], series = [];
     D.others.forEach((o, i) => { tables.push([o.step, o[key]]); series.push(line(o.name, REF_COLORS[i % 3] + "aa", { width: 1.4 })); });
     tables.push([D.log.step, D.log[key]]); series.push(line("training log", GREY, { width: 2 }));
-    tables.push([D.g.step, D.g[key]]); series.push(line("greedy test", REAL, { width: 2.2, points: { show: true, size: 8, fill: REAL, stroke: REAL } }));
-    const gi = series.length;
-    return { data: join(tables), series, hooks: { draw: [(u) => greedyHook(gi, key)(u)] } };
+    tables.push([D.g.step, D.g[key]]); series.push(line("greedy test (live weights)", REAL, { width: 2.2, points: { show: true, size: 8, fill: REAL, stroke: REAL } }));
+    const gi = series.length, draws = [(u) => greedyHook(gi, key)(u)];
+    const ema = D.g["ema_" + key];
+    if (ema && ema.some((v) => v != null)) {  // the smoothed copy of the weights, tested at the same moments
+      tables.push([D.g.step, ema]); series.push(line("greedy test (smoothed weights, ema)", COLORS[0], { width: 2.2, points: { show: true, size: 7, fill: COLORS[0], stroke: COLORS[0] } }));
+      const ei = series.length; draws.push((u) => greedyHook(ei, key, "ema_", COLORS[0])(u));
+    }
+    return { data: join(tables), series, hooks: { draw: draws } };
   };
 }
 
@@ -219,10 +226,10 @@ function rankTable() {
   section(main, "FINAL RE-TEST: which checkpoint is really the best?", "real", `fresh boards (seed ${R.seed}) that training never used · at least ${R.min_games.toLocaleString()} games each · the same boards for every candidate`);
   const rows = R.candidates.slice().sort((a, b) => b.ppg - a.ppg).map((c) => {
     const note = c.chosen ? "★ chosen" : c.tied ? "tied with the best" : "behind";
-    return `<tr class="${c.chosen ? "win" : ""}"><td>${c.step.toLocaleString()}</td><td>${fmt(c.ppg, 0)} ± ${fmt(c.ppg_sem, 0)}</td><td>${c.games.toLocaleString()}</td><td>${fmt(c.lines_per_game, 1)}</td>` +
+    return `<tr class="${c.chosen ? "win" : ""}"><td>${c.step.toLocaleString()}</td><td>${c.kind === "ema" ? "smoothed (ema)" : "live"}</td><td>${fmt(c.ppg, 0)} ± ${fmt(c.ppg_sem, 0)}</td><td>${c.games.toLocaleString()}</td><td>${fmt(c.lines_per_game, 1)}</td>` +
       `<td>${c.training_ppg == null ? "-" : fmt(c.training_ppg, 0)}</td><td>${note}</td></tr>`;
   }).join("");
-  const t = el("table", "rank", `<thead><tr><th>step</th><th>pieces per game ± std. error</th><th>games</th><th>lines per game</th><th>in its training test</th><th></th></tr></thead><tbody>${rows}</tbody>`);
+  const t = el("table", "rank", `<thead><tr><th>step</th><th>weights</th><th>pieces per game ± std. error</th><th>games</th><th>lines per game</th><th>in its training test</th><th></th></tr></thead><tbody>${rows}</tbody>`);
   main.appendChild(t);
   main.appendChild(el("p", "note", `A difference under 2 standard errors of the difference is noise. "In its training test" is what the same model scored there (a maximum of noisy tests tends to be too high).`));
 }
@@ -234,7 +241,7 @@ function layout() {
 
   section(main, "THE MODEL: greedy test, no random actions", "real", "what make eval / watch play · bars ±1 std. error · ★ best model · grey area: exploring · drag to zoom, double-click to reset");
   let r = row();
-  [["ppg", "Pieces per game (survival)", "the number that picks the best model · ring = cannot be told apart from the best"], ["lpg", "Lines cleared per game"], ["score", "Score per game"], ["rate", "Lines per 1000 pieces", "near its maximum of 400 for a strong model: no longer tells models apart"]]
+  [["ppg", "Pieces per game (survival)", "the number that picks the best model · ring = cannot be told apart from the best · blue = smoothed weights (ema)"], ["lpg", "Lines cleared per game"], ["score", "Score per game"], ["rate", "Lines per 1000 pieces", "near its maximum of 400 for a strong model: no longer tells models apart"]]
     .forEach(([k, t, note]) => addChart(r, t, note || "", modelSpec(k)));
   if (D.rank) rankTable();
 
@@ -266,7 +273,7 @@ function render(data) {
   D = data;
   $("best").textContent = D.head.best || ""; $("latest").textContent = D.head.latest || ""; $("info").textContent = D.head.info || "";
   const st = $("status"); st.textContent = D.head.status ? "● " + D.head.status.text : ""; st.style.color = D.head.status ? D.head.status.color : MUTED;
-  const key = [!!D.rank, D.g.step.length > 0, D.others.map((o) => o.name).join(), D.boards.kind, !!D.log.q, !!D.log.loss, Object.keys(D.log.terms).join()].join("|");
+  const key = [!!D.rank, D.g.ema_ppg.some((v) => v != null), D.g.step.length > 0, D.others.map((o) => o.name).join(), D.boards.kind, !!D.log.q, !!D.log.loss, Object.keys(D.log.terms).join()].join("|");
   if (key !== layoutKey) { layoutKey = key; layout(); } else charts.forEach(update);
   renderBoards();
   $("footer").textContent = `data from ${D.generated} · refreshes every 15 s`;

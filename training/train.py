@@ -53,6 +53,25 @@ GREEDY_KEYS = ("lines", "pieces", "lines_per_game", "lines_sem", "pieces_per_gam
                "end_holes", "end_height", "end_bumpiness", "first_death_pieces", "boards_survived", "end_boards")
 
 
+EMA_EVERY = 10  # the smoothed weights are updated every this many steps (cheap: the network is small, but copying it every step is not needed)
+
+
+def ema_update(avg, weights, decay):
+    """Move the smoothed weights `avg` (a list of arrays, changed in place) a little towards the live `weights`:
+    avg = decay * avg + (1 - decay) * weights. Training never reads them back, so this cannot change how the network learns."""
+    for a, w in zip(avg, weights):
+        a *= decay
+        a += (1 - decay) * w
+
+
+def ema_check(ema, ema_model, cfg):
+    """Greedy test of the smoothed weights (without boards), or None before they exist."""
+    if ema is None:
+        return None
+    ema_model.set_weights(ema)
+    return compact(greedy_check(ema_model, cfg))
+
+
 def compact(g):
     """A greedy test without its boards: for the printout and config.json, where boards are noise. greedy_eval.jsonl keeps them."""
     return {k: v for k, v in g.items() if k != "end_boards"}
@@ -94,7 +113,9 @@ def train(cfg):
     env = tetris.VecTetris(cfg.n_envs, seed=cfg.seed)
     obs = env.reset()
     state, mask = encode(obs), env.placements()  # what the agent sees, and which placements it may pick
+    keras.utils.set_random_seed(cfg.seed)  # the network's starting weights follow --seed too (before, only the games did)
     model, target = build_model(), build_model()
+    ema, ema_model = None, build_model()  # smoothed weights: start at the live ones when learning starts
     target.set_weights(model.get_weights())
     model.compile(optimizer=keras.optimizers.Adam(cfg.lr), loss="huber")
 
@@ -164,6 +185,11 @@ def train(cfg):
             y[np.arange(cfg.batch), A[idx]] = new_q
             learn["loss"] += float(model.train_on_batch(s, y))
             learn["n"] += 1
+            if cfg.ema_decay and t % EMA_EVERY == 0:
+                if ema is None:
+                    ema = [w.copy() for w in model.get_weights()]
+                else:
+                    ema_update(ema, model.get_weights(), cfg.ema_decay ** EMA_EVERY)
         # 6. Housekeeping: refresh the target network now and then, and write a log row every `log_every` iterations.
         if t % cfg.target_every == 0:
             target.set_weights(model.get_weights())
@@ -171,9 +197,15 @@ def train(cfg):
             g = greedy_check(model, cfg)
             os.makedirs(runs.path(run_dir, runs.CHECKPOINTS), exist_ok=True)
             model.save(runs.path(run_dir, f"{runs.CHECKPOINTS}/step_{t:08d}.keras"))
+            g_ema = ema_check(ema, ema_model, cfg)
+            if g_ema:
+                os.makedirs(runs.path(run_dir, runs.CHECKPOINTS_EMA), exist_ok=True)
+                ema_model.save(runs.path(run_dir, f"{runs.CHECKPOINTS_EMA}/step_{t:08d}.keras"))
             with open(runs.path(run_dir, runs.GREEDY), "a") as f:
-                f.write(json.dumps({"step": t, "eps": eps, **g}) + "\n")
+                f.write(json.dumps({"step": t, "eps": eps, **g, **({"ema": g_ema} if g_ema else {})}) + "\n")
             print(f"\n  GREEDY TEST at step {t}: " + "  ".join(f"{k} {v}" for k, v in compact(g).items() if k != "actions_pct"), flush=True)
+            if g_ema:
+                print(f"  smoothed weights (ema): {g_ema['pieces_per_game']} pieces/game vs live {g['pieces_per_game']}, {g_ema['lines']} lines vs {g['lines']}", flush=True)
             keep_best(model, g, t, best, run_dir)
         if t % cfg.log_every == 0 and t:
             row = log(t, eps, window, win_actions, win_stats, scores, game_lines, surf, learn)
@@ -188,11 +220,14 @@ def train(cfg):
     # The model in memory, and the file we just wrote, must play the same: record both next to the training stats.
     in_memory, from_disk = greedy_check(model, cfg), greedy_check(load(run_dir, "final"), cfg)
     keep_best(model, in_memory, cfg.steps, best, run_dir)  # the last model competes too; best.keras always exists
+    final_ema = ema_check(ema, ema_model, cfg)
+    if final_ema:
+        ema_model.save(runs.path(run_dir, runs.MODEL_EMA))
     with open(runs.path(run_dir, runs.GREEDY), "a") as f:  # the last model is a point on the greedy curve too
-        f.write(json.dumps({"step": cfg.steps, "eps": eps, **in_memory}) + "\n")
+        f.write(json.dumps({"step": cfg.steps, "eps": eps, **in_memory, **({"ema": final_ema} if final_ema else {})}) + "\n")
     print("final greedy test, model in memory:", compact(in_memory), "\nfinal greedy test, model.keras reloaded:", compact(from_disk), flush=True)
     print("best model (best.keras):", best, flush=True)
-    meta.update(finished=time.strftime("%Y-%m-%d %H:%M:%S"), final=row, final_greedy={"in_memory": compact(in_memory), "reloaded": compact(from_disk)}, best=best)
+    meta.update(finished=time.strftime("%Y-%m-%d %H:%M:%S"), final=row, final_greedy={"in_memory": compact(in_memory), "reloaded": compact(from_disk), **({"ema": final_ema} if final_ema else {})}, best=best)
     runs.write_json(runs.path(run_dir, runs.CONFIG), meta)
     print("saved", model_path)
     if cfg.rank_top:  # the best of many noisy tests is biased: pick the winner among the strongest candidates on fresh boards

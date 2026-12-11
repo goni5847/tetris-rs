@@ -35,6 +35,7 @@ class Config:
     double_dqn: bool = setting(True, "use Double DQN: less over-optimistic value estimates")
     eps_min: float = setting(0.01, "lowest chance of a random action; it falls from 1 to this over the first part of training")
     eps_decay: float = setting(0.5, "fraction of training over which the random-action chance falls from 1 to eps_min")
+    ema_decay: float = setting(0.9995, "keep a smoothed copy of the weights (exponential moving average, per step) and test it next to the live model at every greedy test; it never affects training (0 = off)")
     rank_top: int = setting(4, "at the end of the run, re-test the best this-many checkpoints (by their training tests) plus the final model on fresh boards and keep the longest-surviving as best.keras (0 = skip; `make rank` does it later)")
     rank_games: int = setting(5_000, "games each candidate plays at least in that re-test (more = a more reliable winner, longer)")
     # ---- the reward (what each term means: training/rewards.py)

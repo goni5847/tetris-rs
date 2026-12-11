@@ -4,7 +4,7 @@
 
 During training the best model is "the highest of ~20 noisy tests", and a maximum of noisy numbers is biased upwards: the winner is
 often good *and* lucky, and every test uses the same seed, so it can also suit those particular pieces. Here the candidates are
-the `--top` checkpoints by their training tests plus the final model; each plays the same fresh boards (RANK_SEED, which no
+the `--top` checkpoints by their training tests plus the final model (and, when the run kept smoothed weights, their best checkpoint and final model); each plays the same fresh boards (RANK_SEED, which no
 training or `make eval` test uses) until at least `--games` games have ended. The one that survives longest becomes best.keras.
 
 Survival is pieces per game = pieces played / games ended. Its standard error is that divided by the square root of the number of games
@@ -44,32 +44,40 @@ def mark_ties(rows):
 
 
 def candidates(run_dir, cfg, top):
-    """[(step, model file, survival in its training test)]: the `top` best checkpoints by their training test, and the final model."""
-    tests = [g for g in runs.read_jsonl(runs.path(run_dir, runs.GREEDY)) if g["step"] != cfg["steps"]]
-    tests.sort(key=survival, reverse=True)
+    """[(kind, step, model file, survival in its training test)]. kind is "live" (the network as trained) or "ema" (the smoothed weights).
+    Live: the `top` best checkpoints by their training test, and the final model. Smoothed: its best checkpoint and its final model."""
+    tests = runs.read_jsonl(runs.path(run_dir, runs.GREEDY))
+    final = {g["step"]: g for g in tests}.get(cfg["steps"])
     found = []
-    for g in tests:
-        file = runs.path(run_dir, f"{runs.CHECKPOINTS}/step_{g['step']:08d}.keras")
-        if os.path.exists(file):
-            found.append((g["step"], file, survival(g)))
-        if len(found) == top:
-            break
-    final = [g for g in runs.read_jsonl(runs.path(run_dir, runs.GREEDY)) if g["step"] == cfg["steps"]]
-    found.append((cfg["steps"], runs.path(run_dir, runs.MODEL), survival(final[0]) if final else None))
+
+    def best_of(kind, folder, series, count):
+        ranked = sorted((g for g in series if g["step"] != cfg["steps"]), key=survival, reverse=True)
+        for g in ranked:
+            file = runs.path(run_dir, f"{folder}/step_{g['step']:08d}.keras")
+            if os.path.exists(file):
+                found.append((kind, g["step"], file, survival(g)))
+            if sum(1 for c in found if c[0] == kind) == count:
+                break
+
+    best_of("live", runs.CHECKPOINTS, tests, top)
+    found.append(("live", cfg["steps"], runs.path(run_dir, runs.MODEL), survival(final) if final else None))
+    if os.path.exists(runs.path(run_dir, runs.MODEL_EMA)):
+        best_of("ema", runs.CHECKPOINTS_EMA, [dict(g["ema"], step=g["step"]) for g in tests if g.get("ema")], 1)
+        found.append(("ema", cfg["steps"], runs.path(run_dir, runs.MODEL_EMA), survival(final["ema"]) if final and final.get("ema") else None))
     return found
 
 
 def rank(run_dir, top=4, games=5000, max_steps=150_000, say=print):
     cfg = runs.read_json(runs.path(run_dir, runs.CONFIG))
     rows, results = [], {}
-    for step, file, trained in candidates(run_dir, cfg, top):
+    for kind, step, file, trained in candidates(run_dir, cfg, top):
         t0 = time.time()
         r = evaluate(load(run_dir, file), 1000, RANK_SEED, min_games=games, max_steps=max_steps)
-        results[step] = r
-        rows.append({"step": step, "file": os.path.relpath(file, run_dir), "ppg": survival(r), "ppg_sem": sem(r), "games": r["games_ended"],
+        results[kind, step] = r
+        rows.append({"kind": kind, "step": step, "file": os.path.relpath(file, run_dir), "ppg": survival(r), "ppg_sem": sem(r), "games": r["games_ended"],
                      "lines_per_game": r["lines_per_game"], "score_mean": r["score_mean"], "training_ppg": trained,
                      "boards_survived": r["boards_survived"], "pieces": r["pieces"]})
-        say(f"  step {step:>9,}: {rows[-1]['ppg']:8.1f} ± {rows[-1]['ppg_sem']:5.1f} pieces/game over {r['games_ended']:,} games"
+        say(f"  {kind:4} step {step:>9,}: {rows[-1]['ppg']:8.1f} ± {rows[-1]['ppg_sem']:5.1f} pieces/game over {r['games_ended']:,} games"
             f"   (training test: {trained or float('nan'):.1f})   {time.time() - t0:.0f}s")
     tied = mark_ties(rows)
     winner = max(range(len(rows)), key=lambda i: rows[i]["ppg"])
@@ -77,13 +85,15 @@ def rank(run_dir, top=4, games=5000, max_steps=150_000, say=print):
         row["tied"], row["chosen"] = tied[i], i == winner
     chosen = rows[winner]
     shutil.copyfile(runs.path(run_dir, chosen["file"]), runs.path(run_dir, runs.BEST))
-    out = {"seed": RANK_SEED, "min_games": games, "chosen_step": chosen["step"], "candidates": rows, "when": time.strftime("%Y-%m-%d %H:%M:%S")}
+    out = {"seed": RANK_SEED, "min_games": games, "chosen_step": chosen["step"], "chosen_kind": chosen["kind"], "candidates": rows,
+           "when": time.strftime("%Y-%m-%d %H:%M:%S")}
     runs.write_json(runs.path(run_dir, RANK), out)
-    best = {k: v for k, v in results[chosen["step"]].items() if k != "end_boards"}
-    cfg["best"] = {"step": chosen["step"], "ranked": True, "seed": RANK_SEED, **best}
+    best = {k: v for k, v in results[chosen["kind"], chosen["step"]].items() if k != "end_boards"}
+    cfg["best"] = {"step": chosen["step"], "kind": chosen["kind"], "ranked": True, "seed": RANK_SEED, **best}
     runs.write_json(runs.path(run_dir, runs.CONFIG), cfg)
-    ties = [r["step"] for r in rows if r["tied"]]
-    say(f"best.keras = step {chosen['step']:,}" + (f"; the test cannot tell it from step(s) {', '.join(f'{s:,}' for s in ties)} (within 2 standard errors)" if ties else "; clearly ahead of the others"))
+    name = lambda r: f"{r['kind']} step {r['step']:,}"
+    ties = [name(r) for r in rows if r["tied"]]
+    say(f"best.keras = {name(chosen)}" + (f"; the test cannot tell it from {', '.join(ties)} (within 2 standard errors)" if ties else "; clearly ahead of the others"))
     return out
 
 

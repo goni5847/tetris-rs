@@ -213,6 +213,15 @@ For reference, run 3 `check` (lr 1e-3, target 500, death 1): its best checkpoint
   and 450k, 475k, 500k could not be told apart. That is the size of the bias.
 - **Dashboard:** a pieces-per-game chart with error bars (tests tied with the best get a ring), the verdict LEARNING / PLATEAU now uses pieces per game (lines per 1000 pieces is
   saturated), and a table of the final re-test.
+- **Smoothed weights (EMA), a measurement only** (`--ema-decay 0.9995`, 0 = off): training keeps a second copy of the weights, a running average of the live
+  ones (updated every 10 steps), and every greedy test also tests it (`ema` field of `greedy_eval.jsonl`, `checkpoints_ema/`, `model_ema.keras`). It is never fed back,
+  so the live model is exactly the same with or without it (tested). The re-ranking also re-tests the best smoothed checkpoint and the final smoothed model. Motivation:
+  in `placing-1m-eps02` greedy survival swung between ~1000 and ~1900 pieces per game from checkpoint to checkpoint (far outside the standard errors) while max-Q
+  (about 500, std 15) and loss (0.3) were flat. If the smoothed model plays steadily and better, the swings are weight jitter; if it swings the same, the cause is elsewhere.
+- **`--seed` now also seeds the network's initial weights** (it only seeded the games before, so two runs with the same seed differed). Runs before 2026-12-11 are not reproducible from their seed.
+- **Result of `placing-1m-eps02`, re-test on 5000 fresh games each:** final model 1420 +- 20 pieces per game, step 700k 1364 +- 19 (tied), 600k 1281, 800k 1101, 900k 1047.
+  The training test had 700k at 1873: the peak was luck. The run improved on `placing-500k` (about 800-900), but did not improve over its second half.
+- **Next run:** `--buffer-size 2000000` on the same settings as `placing-1m-eps02` (seed 2, eps-decay 0.2), with the smoothed weights measured. The buffer held only about 3,100 steps of 1M.
 - **Next run:** 1M steps with `--eps-decay 0.2` (epsilon at its floor by step 200k instead of 500k). Everything else as in `placing-500k`.
 
 ## Ideas for later runs (one change per run, so the effect can be attributed)

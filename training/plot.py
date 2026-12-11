@@ -56,6 +56,9 @@ def greedy_series(records, cfg):
     rot: (4, n) and col: (10, n), percent of placements per rotation state / leftmost column."""
     rows = [{"step": r["step"], **runs.greedy_stats(r, cfg)} for r in records]
     g = {k: np.array([row[k] for row in rows], float) for k in ("step", "rate", "rate_sem", "lpg", "lpg_sem", "ppg", "ppg_sem", "score", "score_sem")}
+    smoothed = [runs.greedy_stats(r.get("ema"), cfg) for r in records]  # the smoothed weights' own test, nan where the run has none
+    for k in ("rate", "rate_sem", "lpg", "lpg_sem", "ppg", "ppg_sem", "score", "score_sem"):
+        g["ema_" + k] = np.array([row[k] for row in smoothed], float)
     for key, field in (("fpl_median", "frames_per_placement_median"), ("fpl_mean", "frames_per_placement_mean"),
                        ("end_holes", "end_holes"), ("end_height", "end_height"), ("end_bumpiness", "end_bumpiness")):
         g[key] = np.array([np.nan if r.get(field) is None else r[field] for r in records], float)
@@ -180,9 +183,10 @@ def headline(g, best, best_step, last, cfg, now, rank=None):
         tied = int(tied_with_best(g, best).sum())
         if rank:  # the final re-test on fresh boards decided
             top = [c for c in rank["candidates"] if c["chosen"]][0]
-            same = [f"{c['step'] // 1000}k" for c in rank["candidates"] if c["tied"]]
-            head["best"] = (f"BEST MODEL (step {int(best_step):,}, re-tested on {top['games']:,} fresh games):  {top['ppg']:.0f} ± {top['ppg_sem']:.0f} pieces/game  ·  "
-                            f"{num(g['lpg'][best], '.1f')} lines/game" + (f"  ·  tied with {', '.join(same)}: the test cannot separate them" if same else "  ·  clearly ahead of the other candidates"))
+            same = [f"{c['step'] // 1000}k{' (ema)' if c['kind'] == 'ema' else ''}" for c in rank["candidates"] if c["tied"]]
+            smooth = " smoothed weights," if top["kind"] == "ema" else ""
+            head["best"] = (f"BEST MODEL (step {int(best_step):,},{smooth} re-tested on {top['games']:,} fresh games):  {top['ppg']:.0f} ± {top['ppg_sem']:.0f} pieces/game  ·  "
+                            f"{num(top['lines_per_game'], '.1f') if top['lines_per_game'] is not None else '-'} lines/game" + (f"  ·  tied with {', '.join(same)}: the test cannot separate them" if same else "  ·  clearly ahead of the other candidates"))
         else:
             head["best"] = f"{'BEST MODEL' if cfg.get('finished') else 'BEST SO FAR'} (step {int(best_step):,}):  {stats(best)}" + (f"  ·  {tied} other test{'s' * (tied != 1)} within noise of it" if tied else "")
         head["latest"] = f"latest test (step {int(g['step'][latest]):,}):  {stats(latest)}{delta}"
@@ -226,10 +230,12 @@ def dashboard_data(d, boards=(), greedy=(), cfg=None, others=(), now=None, rank=
     return clean({
         "generated": time.strftime("%H:%M:%S", time.localtime(now)) if now else time.strftime("%H:%M:%S"),
         "head": headline(g, best, best_step, {k: v[-1] for k, v in d.items()}, cfg, now, rank),
-        "rank": rank, "tied": tied_with_best(g, best),
+        "rank": rank, "tied": tied_with_best(g, best) if (cfg.get("best") or {}).get("kind", "live") == "live" else np.zeros(len(g["step"]), bool),
+        "best_kind": (cfg.get("best") or {}).get("kind", "live"),
         "best_step": best_step,
         "explore_end": cfg["steps"] * cfg.get("eps_decay", 0.5) * (1 - cfg.get("eps_min", 0.01)) if cfg.get("steps") else None,
-        "g": {k: g[k] for k in ("step", "ppg", "ppg_sem", "lpg", "lpg_sem", "score", "score_sem", "rate", "rate_sem", "fpl_median", "fpl_mean", "rot", "col",
+        "g": {k: g[k] for k in ("step", "ppg", "ppg_sem", "lpg", "lpg_sem", "score", "score_sem", "rate", "rate_sem",
+                                "ema_ppg", "ema_ppg_sem", "ema_lpg", "ema_lpg_sem", "ema_score", "ema_score_sem", "ema_rate", "ema_rate_sem", "fpl_median", "fpl_mean", "rot", "col",
                                 "end_holes", "end_height", "end_bumpiness")},
         "log": {"step": x, "ppg": sm(d["pieces_per_game"]), "lpg": sm(log_per_game(d, cfg, window)), "score": sm(d["score_mean"]), "rate": sm(d["lines_cleared"] / (window / 1000)),
                 "holes": sm(d["holes"]), "height": sm(d["height"]), "bumpiness": sm(d["bumpiness"]),

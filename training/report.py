@@ -28,7 +28,7 @@ from dataclasses import fields
 from . import runs
 from .config import Config
 
-IGNORED = {"name", "log_every", "eval_every", "eval_steps", "eval_games", "eval_max_steps", "rank_top", "rank_games"}  # bookkeeping: they do not change what the model learns
+IGNORED = {"name", "log_every", "eval_every", "eval_steps", "eval_games", "eval_max_steps", "rank_top", "rank_games", "ema_decay"}  # bookkeeping: they do not change what the model learns
 COLUMNS = ["run", "changes", "steps", "per", "best step", "best lines/1k", "best lines/game", "best pieces/game", "best score",
            "final lines/1k", "final lines/game", "final pieces/game", "final score", "worst drop"]
 

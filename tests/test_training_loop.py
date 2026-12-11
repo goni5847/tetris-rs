@@ -53,6 +53,29 @@ def test_evaluate_and_training_use_the_same_test():
     assert {k: result[k] for k in GREEDY_KEYS if k != "end_boards"} == recorded
 
 
+def test_ema_is_a_side_copy_of_the_weights_and_is_tested_next_to_the_live_model():
+    import numpy as np
+    from training.train import ema_update
+    avg = [np.zeros(3, np.float32), np.ones(2, np.float32)]
+    ema_update(avg, [np.full(3, 10, np.float32), np.zeros(2, np.float32)], 0.9)
+    assert np.allclose(avg[0], 1.0) and np.allclose(avg[1], 0.9)  # 0.9 * old + 0.1 * live
+    run_dir, cfg = tiny_run()
+    greedy = runs.read_jsonl(runs.path(run_dir, runs.GREEDY))
+    assert all("ema" in g and "first_death_pieces" in g["ema"] and "end_boards" not in g["ema"] for g in greedy)  # at 150 and at the end
+    assert os.listdir(runs.path(run_dir, runs.CHECKPOINTS_EMA)) == ["step_00000150.keras"] and os.path.exists(runs.path(run_dir, runs.MODEL_EMA))
+    live, smoothed = load(run_dir, "final").get_weights(), load(run_dir, runs.path(run_dir, runs.MODEL_EMA)).get_weights()
+    assert any(not np.allclose(a, b) for a, b in zip(live, smoothed))  # a different network than the live one
+    # switching it off leaves no trace and training works as before
+    off_dir, _ = tiny_run(ema_decay=0)
+    assert not os.path.exists(runs.path(off_dir, runs.MODEL_EMA)) and all("ema" not in g for g in runs.read_jsonl(runs.path(off_dir, runs.GREEDY)))
+    # and the live model is the very same either way: the smoothed copy is only measured, never fed back
+    final = lambda d: runs.read_json(runs.path(d, runs.CONFIG))["final_greedy"]["in_memory"]
+    assert final(run_dir) == final(off_dir)
+    from training.plot import dashboard_data, load as load_log
+    data = dashboard_data(load_log(runs.path(run_dir, runs.LOG)), [], greedy, runs.read_json(runs.path(run_dir, runs.CONFIG)))
+    assert len(data["g"]["ema_ppg"]) == len(greedy) and None not in data["g"]["ema_ppg"]
+
+
 def test_rank_marks_ties_by_two_standard_errors():
     from training.rank import mark_ties
     rows = [{"ppg": 100, "ppg_sem": 5}, {"ppg": 108, "ppg_sem": 5}, {"ppg": 150, "ppg_sem": 5}, {"ppg": 140, "ppg_sem": 5}]
@@ -64,13 +87,13 @@ def test_rank_picks_the_winner_on_fresh_boards_and_writes_it_down():
     from training.rank import RANK, RANK_SEED, rank, sem, survival
     run_dir, cfg = tiny_run(rank_top=2, rank_games=30)  # the run ranks itself at the end
     out = runs.read_json(runs.path(run_dir, RANK))
-    steps = [c["step"] for c in out["candidates"]]
-    assert steps == [150, cfg.steps] and out["seed"] == RANK_SEED and RANK_SEED != SELECT_SEED  # checkpoint 150, then the final model
+    assert [(c["kind"], c["step"]) for c in out["candidates"]] == [("live", 150), ("live", cfg.steps), ("ema", 150), ("ema", cfg.steps)]
+    assert out["seed"] == RANK_SEED and RANK_SEED != SELECT_SEED  # checkpoint 150, then the final model
     assert all(c["games"] >= 30 for c in out["candidates"])
     win = max(out["candidates"], key=lambda c: c["ppg"])
-    assert out["chosen_step"] == win["step"] and [c["chosen"] for c in out["candidates"]].count(True) == 1
+    assert out["chosen_step"] == win["step"] and out["chosen_kind"] == win["kind"] and [c["chosen"] for c in out["candidates"]].count(True) == 1
     best = runs.read_json(runs.path(run_dir, runs.CONFIG))["best"]
-    assert best["step"] == win["step"] and best["ranked"] and best["seed"] == RANK_SEED
+    assert best["step"] == win["step"] and best["kind"] == win["kind"] and best["ranked"] and best["seed"] == RANK_SEED
     # best.keras is the winner's file, byte for byte, and replaying its test gives the recorded numbers
     assert open(runs.path(run_dir, runs.BEST), "rb").read() == open(runs.path(run_dir, win["file"]), "rb").read()
     replay = evaluate(load(run_dir), 1000, RANK_SEED, min_games=30, max_steps=60_000)

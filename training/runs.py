@@ -10,6 +10,7 @@
         evals.jsonl            one line per evaluate.py call on this model (the "tests")
         greedy_eval.jsonl      greedy (no random actions) test of the live model every `eval_every` steps of training
         checkpoints/           the model at those same steps, so any point of training can be tested later
+        model_ema.keras, checkpoints_ema/   the same for the smoothed copy of the weights (exponential moving average), when ema_decay > 0
 
     python -m training.runs        # list runs with their key numbers
 """
@@ -21,6 +22,7 @@ import time
 # file names inside a run folder: the one place that knows the layout
 CONFIG, MODEL, LOG, BOARDS, EVALS = "config.json", "model.keras", "training_log.csv", "training_log_boards.jsonl", "evals.jsonl"
 GREEDY, CHECKPOINTS, BEST = "greedy_eval.jsonl", "checkpoints", "best.keras"
+MODEL_EMA, CHECKPOINTS_EMA = "model_ema.keras", "checkpoints_ema"  # the smoothed copy of the weights (training/train.py `ema_decay`) and its checkpoints
 
 ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "runs")  # <repo>/runs
 
