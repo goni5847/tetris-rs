@@ -181,8 +181,8 @@ def headline(g, best, best_step, last, cfg, now, rank=None):
         delta = "  (the best one)" if latest == best else (f"  ({g['ppg'][latest] - g['ppg'][best]:+.0f} pieces/game vs best)" if not np.isnan(g["ppg"][latest]) else "")
         if rank:  # the final re-test on fresh boards decided
             top = [c for c in rank["candidates"] if c["chosen"]][0]
-            same = [f"{c['step'] // 1000}k{' (ema)' if c['kind'] == 'ema' else ''}" for c in rank["candidates"] if c["tied"]]
-            smooth = " smoothed weights," if top["kind"] == "ema" else ""
+            same = [f"{c['step'] // 1000}k{' (ema)' if c.get('kind') == 'ema' else ''}" for c in rank["candidates"] if c["tied"]]
+            smooth = " smoothed weights," if top.get("kind") == "ema" else ""  # rank.json files from before the smoothed weights have no kind: all live
             head["best"] = (f"BEST MODEL (step {int(best_step):,},{smooth} re-tested on {top['games']:,} fresh games):  {top['ppg']:.0f} ± {top['ppg_sem']:.0f} pieces/game  ·  "
                             f"{num(top['lines_per_game'], '.1f')} lines/game" + (f"  ·  tied with {', '.join(same)}: the test cannot separate them" if same else "  ·  clearly ahead of the other candidates"))
         else:

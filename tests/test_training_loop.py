@@ -74,6 +74,12 @@ def test_ema_is_a_side_copy_of_the_weights_and_is_tested_next_to_the_live_model(
     from training.plot import dashboard_data, load as load_log
     data = dashboard_data(load_log(runs.path(run_dir, runs.LOG)), [], greedy, runs.read_json(runs.path(run_dir, runs.CONFIG)))
     assert len(data["g"]["ema_ppg"]) == len(greedy) and None not in data["g"]["ema_ppg"]
+    # a rank.json written before the smoothed weights existed (no `kind` anywhere) still draws
+    old = {"seed": 1, "min_games": 5, "chosen_step": 150, "candidates": [
+        {"step": 150, "ppg": 90.0, "ppg_sem": 5.0, "games": 5, "lines_per_game": 0.1, "score_mean": 1.0, "training_ppg": 80.0, "tied": False, "chosen": True},
+        {"step": 300, "ppg": 85.0, "ppg_sem": 5.0, "games": 5, "lines_per_game": None, "score_mean": 1.0, "training_ppg": None, "tied": True, "chosen": False}]}
+    data = dashboard_data(load_log(runs.path(run_dir, runs.LOG)), [], greedy, {**runs.read_json(runs.path(run_dir, runs.CONFIG)), "best": {"step": 150}}, rank=old)
+    assert "tied with" in data["head"]["best"] and "re-tested on 5 fresh games" in data["head"]["best"] and data["best_kind"] == "live"
 
 
 def test_rank_marks_ties_by_two_standard_errors():
