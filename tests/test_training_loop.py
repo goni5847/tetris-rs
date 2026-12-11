@@ -16,7 +16,7 @@ from training import runs  # noqa: E402
 from training.config import Config  # noqa: E402
 from training.evaluate import evaluate  # noqa: E402
 from training.model import build_model, load  # noqa: E402
-from training.train import GREEDY_KEYS, SELECT_SEED, train  # noqa: E402
+from training.train import GREEDY_KEYS, SELECT_SEED, survival, train  # noqa: E402
 
 
 def tiny_run(**settings):
@@ -93,13 +93,13 @@ def test_best_model_is_the_best_greedy_test_and_is_what_load_returns():
     run_dir, cfg = tiny_run()
     config = runs.read_json(runs.path(run_dir, runs.CONFIG))
     greedy = runs.read_jsonl(runs.path(run_dir, runs.GREEDY))
-    tests = {g["step"]: g["lines"] for g in greedy}
-    tests[cfg.steps] = config["final_greedy"]["in_memory"]["lines"]  # the last model competes too
+    tests = {g["step"]: survival(g) for g in greedy}
+    tests[cfg.steps] = survival(config["final_greedy"]["in_memory"])  # the last model competes too
     best = config["best"]
     assert os.path.exists(runs.path(run_dir, runs.BEST))
-    assert best["lines"] == max(tests.values()) and tests[best["step"]] == best["lines"]
+    assert survival(best) == max(tests.values()) and tests[best["step"]] == survival(best)  # best = longest-surviving test
     # best.keras really is the model that was tested: replaying its test gives the same numbers
-    assert evaluate(load(run_dir), cfg.eval_steps, SELECT_SEED)["lines"] == best["lines"]
+    assert evaluate(load(run_dir), cfg.eval_steps, SELECT_SEED)["lines"] == best["lines"]  # (the same test, so the same lines)
     assert runs.model_file(run_dir) == runs.path(run_dir, runs.BEST)
     assert runs.model_file(run_dir, "final") == runs.path(run_dir, runs.MODEL)
     assert runs.model_file(run_dir, "/x/y.keras") == "/x/y.keras"
