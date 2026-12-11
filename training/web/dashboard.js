@@ -13,7 +13,7 @@ const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls)
 const fmt = (v, d = 2) => (v == null ? "-" : (+v).toFixed(d));
 const kfmt = (v) => (v >= 1000 ? +(v / 1000).toFixed(1) + "k" : v);
 
-let D = null, charts = [], layoutKey = "", selected = null, zoomed = new Set();
+let main = null, D = null, charts = [], layoutKey = "", selected = null, zoomed = new Set();
 
 // ---------------------------------------------------------------- chart helpers
 const sync = uPlot.sync("tetris");
@@ -50,6 +50,11 @@ function greedyHook(si, key) {
       ctx.beginPath(); ctx.moveTo(x, y1); ctx.lineTo(x, y2); ctx.moveTo(x - c, y1); ctx.lineTo(x + c, y1); ctx.moveTo(x - c, y2); ctx.lineTo(x + c, y2); ctx.stroke();
     });
     ctx.restore();
+    if (key === "ppg" && D.tied) {  // hollow gold ring: this test cannot be told apart from the best one
+      ctx.save(); ctx.strokeStyle = GOLD; ctx.lineWidth = 2 * r;
+      g.step.forEach((s, i) => { if (D.tied[i] && g[key][i] != null) { ctx.beginPath(); ctx.arc(u.valToPos(s, "x", true), u.valToPos(g[key][i], "y", true), 9 * r, 0, 2 * Math.PI); ctx.stroke(); } });
+      ctx.restore();
+    }
     const b = g.step.indexOf(D.best_step);
     if (b >= 0 && g[key][b] != null) {
       ctx.save(); ctx.font = `${26 * r}px system-ui`; ctx.fillStyle = GOLD; ctx.textAlign = "center"; ctx.textBaseline = "middle";
@@ -208,14 +213,30 @@ function section(parent, text, cls, aside) {
   parent.appendChild(el("h2", cls, `<span>${text}</span><small>${aside || ""}</small>`));
 }
 
+// the final re-test: every candidate on the same fresh boards, with standard errors
+function rankTable() {
+  const R = D.rank, top = R.candidates.find((c) => c.chosen);
+  section(main, "FINAL RE-TEST: which checkpoint is really the best?", "real", `fresh boards (seed ${R.seed}) that training never used · at least ${R.min_games.toLocaleString()} games each · the same boards for every candidate`);
+  const rows = R.candidates.slice().sort((a, b) => b.ppg - a.ppg).map((c) => {
+    const note = c.chosen ? "★ chosen" : c.tied ? "tied with the best" : "behind";
+    return `<tr class="${c.chosen ? "win" : ""}"><td>${c.step.toLocaleString()}</td><td>${fmt(c.ppg, 0)} ± ${fmt(c.ppg_sem, 0)}</td><td>${c.games.toLocaleString()}</td><td>${fmt(c.lines_per_game, 1)}</td>` +
+      `<td>${c.training_ppg == null ? "-" : fmt(c.training_ppg, 0)}</td><td>${note}</td></tr>`;
+  }).join("");
+  const t = el("table", "rank", `<thead><tr><th>step</th><th>pieces per game ± std. error</th><th>games</th><th>lines per game</th><th>in its training test</th><th></th></tr></thead><tbody>${rows}</tbody>`);
+  main.appendChild(t);
+  main.appendChild(el("p", "note", `A difference under 2 standard errors of the difference is noise. "In its training test" is what the same model scored there (a maximum of noisy tests tends to be too high).`));
+}
+
 function layout() {
-  const main = $("main"); main.innerHTML = ""; charts.forEach((c) => c.u && c.u.destroy()); charts = []; zoomed.clear();
+  main = $("main"); main.innerHTML = ""; charts.forEach((c) => c.u && c.u.destroy()); charts = []; zoomed.clear();
   const row = (cls) => { const r = el("div", "row " + (cls || "")); main.appendChild(r); return r; };
   const tested = D.g.step.length > 0;
 
   section(main, "THE MODEL: greedy test, no random actions", "real", "what make eval / watch play · bars ±1 std. error · ★ best model · grey area: exploring · drag to zoom, double-click to reset");
   let r = row();
-  [["lpg", "Lines cleared per game"], ["score", "Score per game"], ["rate", "Lines per 1000 pieces"]].forEach(([k, t]) => addChart(r, t, "", modelSpec(k)));
+  [["ppg", "Pieces per game (survival)", "the number that picks the best model · ring = cannot be told apart from the best"], ["lpg", "Lines cleared per game"], ["score", "Score per game"], ["rate", "Lines per 1000 pieces", "near its maximum of 400 for a strong model: no longer tells models apart"]]
+    .forEach(([k, t, note]) => addChart(r, t, note || "", modelSpec(k)));
+  if (D.rank) rankTable();
 
   if (tested) {
     section(main, "WHAT THE MODEL DOES", "real", "greedy tests: where it puts the pieces, how long that takes, how its boards look at game over");
@@ -245,7 +266,7 @@ function render(data) {
   D = data;
   $("best").textContent = D.head.best || ""; $("latest").textContent = D.head.latest || ""; $("info").textContent = D.head.info || "";
   const st = $("status"); st.textContent = D.head.status ? "● " + D.head.status.text : ""; st.style.color = D.head.status ? D.head.status.color : MUTED;
-  const key = [D.g.step.length > 0, D.others.map((o) => o.name).join(), D.boards.kind, !!D.log.q, !!D.log.loss, Object.keys(D.log.terms).join()].join("|");
+  const key = [!!D.rank, D.g.step.length > 0, D.others.map((o) => o.name).join(), D.boards.kind, !!D.log.q, !!D.log.loss, Object.keys(D.log.terms).join()].join("|");
   if (key !== layoutKey) { layoutKey = key; layout(); } else charts.forEach(update);
   renderBoards();
   $("footer").textContent = `data from ${D.generated} · refreshes every 15 s`;

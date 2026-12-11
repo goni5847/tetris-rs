@@ -30,6 +30,7 @@ from . import runs
 from .runs import SELECT_SEED  # noqa: F401  (re-exported: tests import it from here)
 from .features import INPUT_DIM, encode, legal_only, placement_share, random_legal, surface
 from .evaluate import evaluate
+from .rank import rank
 from .model import build_model, load
 from .rewards import TERMS, reward_terms
 
@@ -194,6 +195,9 @@ def train(cfg):
     meta.update(finished=time.strftime("%Y-%m-%d %H:%M:%S"), final=row, final_greedy={"in_memory": compact(in_memory), "reloaded": compact(from_disk)}, best=best)
     runs.write_json(runs.path(run_dir, runs.CONFIG), meta)
     print("saved", model_path)
+    if cfg.rank_top:  # the best of many noisy tests is biased: pick the winner among the strongest candidates on fresh boards
+        print("\nre-testing the best checkpoints on fresh boards:", flush=True)
+        rank(run_dir, cfg.rank_top, cfg.rank_games, cfg.eval_max_steps)
     return run_dir
 
 

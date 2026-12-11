@@ -22,7 +22,7 @@ from training.train import GREEDY_KEYS, SELECT_SEED, survival, train  # noqa: E4
 def tiny_run(**settings):
     """Train ~300 steps with 4 boards into a temporary runs/ folder; returns (run_dir, config)."""
     base = dict(name="test", steps=300, n_envs=4, batch=32, buffer_size=500, learn_start=100, target_every=50,
-                log_every=100, eval_every=150, eval_steps=60, eval_games=0)
+                log_every=100, eval_every=150, eval_steps=60, eval_games=0, rank_top=0)
     cfg = Config(**{**base, **settings})
     runs.ROOT = tempfile.mkdtemp()  # train() and runs.create() write under runs.ROOT
     return train(cfg), cfg
@@ -51,6 +51,32 @@ def test_evaluate_and_training_use_the_same_test():
     recorded = runs.read_json(runs.path(run_dir, runs.CONFIG))["final_greedy"]["reloaded"]
     result = evaluate(load(run_dir, "final"), cfg.eval_steps, SELECT_SEED)
     assert {k: result[k] for k in GREEDY_KEYS if k != "end_boards"} == recorded
+
+
+def test_rank_marks_ties_by_two_standard_errors():
+    from training.rank import mark_ties
+    rows = [{"ppg": 100, "ppg_sem": 5}, {"ppg": 108, "ppg_sem": 5}, {"ppg": 150, "ppg_sem": 5}, {"ppg": 140, "ppg_sem": 5}]
+    assert mark_ties(rows) == [False, False, False, True]  # 150 wins; 140 is 10 behind (< 2 * 7.1), 108 is 42 behind
+    assert mark_ties([{"ppg": 1, "ppg_sem": 0}]) == [False]
+
+
+def test_rank_picks_the_winner_on_fresh_boards_and_writes_it_down():
+    from training.rank import RANK, RANK_SEED, rank, sem, survival
+    run_dir, cfg = tiny_run(rank_top=2, rank_games=30)  # the run ranks itself at the end
+    out = runs.read_json(runs.path(run_dir, RANK))
+    steps = [c["step"] for c in out["candidates"]]
+    assert steps == [150, cfg.steps] and out["seed"] == RANK_SEED and RANK_SEED != SELECT_SEED  # checkpoint 150, then the final model
+    assert all(c["games"] >= 30 for c in out["candidates"])
+    win = max(out["candidates"], key=lambda c: c["ppg"])
+    assert out["chosen_step"] == win["step"] and [c["chosen"] for c in out["candidates"]].count(True) == 1
+    best = runs.read_json(runs.path(run_dir, runs.CONFIG))["best"]
+    assert best["step"] == win["step"] and best["ranked"] and best["seed"] == RANK_SEED
+    # best.keras is the winner's file, byte for byte, and replaying its test gives the recorded numbers
+    assert open(runs.path(run_dir, runs.BEST), "rb").read() == open(runs.path(run_dir, win["file"]), "rb").read()
+    replay = evaluate(load(run_dir), 1000, RANK_SEED, min_games=30, max_steps=60_000)
+    assert survival(replay) == win["ppg"] and abs(sem(replay) - win["ppg_sem"]) < 1e-9
+    # ranking again (as `make rank` does) gives the same answer
+    assert rank(run_dir, 2, 30, say=lambda *a: None)["chosen_step"] == out["chosen_step"]
 
 
 def test_evaluate_waits_for_min_games():

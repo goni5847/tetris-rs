@@ -62,7 +62,8 @@ model.keras        the trained network
 training_log.csv   one row of statistics per 2000 iterations (what the charts show)
 config.json        every setting used, plus the git commit, so a result can always be reproduced
 evals.jsonl        one line per `make eval` of this model
-best.keras         the model with the best greedy test during training: what `make eval` and `make watch` use
+best.keras         the model that survives longest: while training, the best greedy test so far; at the end, the winner of the final re-test (rank.json). What `make eval` and `make watch` use
+rank.json          the final re-test: the top checkpoints and the final model on fresh boards, pieces per game with standard errors, ties (`make rank` redoes it)
 greedy_eval.jsonl  the live model tested without random actions every --eval-every steps (the plot's red dots)
 checkpoints/       the model at each of those steps: test any with `make eval ARGS="--model runs/<run>/checkpoints/step_00100000.keras"`
 ```

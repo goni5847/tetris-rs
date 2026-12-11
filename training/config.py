@@ -35,6 +35,8 @@ class Config:
     double_dqn: bool = setting(True, "use Double DQN: less over-optimistic value estimates")
     eps_min: float = setting(0.01, "lowest chance of a random action; it falls from 1 to this over the first part of training")
     eps_decay: float = setting(0.5, "fraction of training over which the random-action chance falls from 1 to eps_min")
+    rank_top: int = setting(4, "at the end of the run, re-test the best this-many checkpoints (by their training tests) plus the final model on fresh boards and keep the longest-surviving as best.keras (0 = skip; `make rank` does it later)")
+    rank_games: int = setting(5_000, "games each candidate plays at least in that re-test (more = a more reliable winner, longer)")
     # ---- the reward (what each term means: training/rewards.py)
     line_reward: tuple = setting((0, 10, 30, 50, 80), "points for clearing 0, 1, 2, 3 or 4 lines with one piece")
     density: float = setting(1.0, "reward for landing in rows that are already nearly full")

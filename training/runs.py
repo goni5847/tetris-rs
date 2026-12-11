@@ -5,7 +5,8 @@
         training_log.csv       one row per logging window (training/plot.py reads this)
         training_log_boards.jsonl
         model.keras            the model at the last step of training
-        best.keras             the model that scored best in the greedy tests during training: the one eval/watch use
+        best.keras             the model that survived longest: the one eval/watch use (live: best training test; at the end of the run: winner of rank.json)
+        rank.json              the final re-test of the strongest checkpoints on fresh boards, with standard errors and ties (training/rank.py)
         evals.jsonl            one line per evaluate.py call on this model (the "tests")
         greedy_eval.jsonl      greedy (no random actions) test of the live model every `eval_every` steps of training
         checkpoints/           the model at those same steps, so any point of training can be tested later
@@ -79,13 +80,15 @@ def greedy_stats(g, cfg):
     plot show: rate = lines per 1000 pieces (per frames for runs from before placements), lpg = lines per game, ppg = pieces
     per game, score, and `*_sem` standard errors. None where unknown."""
     if not g or "lines" not in g:
-        return dict.fromkeys(("rate", "rate_sem", "lpg", "lpg_sem", "ppg", "score", "score_sem"))
+        return dict.fromkeys(("rate", "rate_sem", "lpg", "lpg_sem", "ppg", "ppg_sem", "score", "score_sem"))
     total = g.get("pieces") or g["frames"]
     lines, lpg, lpg_sem = g["lines"], g.get("lines_per_game"), g.get("lines_sem")
     rate = 1000 * lines / total
     # games are what vary, so the rate gets the same relative error as lines per game; without it, the counting error
     rate_sem = rate * lpg_sem / lpg if lpg and lpg_sem is not None else 1000 * lines ** 0.5 / total
-    return {"rate": rate, "rate_sem": rate_sem, "lpg": lpg, "lpg_sem": lpg_sem, "ppg": g.get("pieces_per_game"),
+    games = g.get("games_ended")
+    ppg_sem = g["pieces_per_game"] / games ** 0.5 if games and g.get("pieces_per_game") else None  # games ended is a count: relative error 1/sqrt(n)
+    return {"rate": rate, "rate_sem": rate_sem, "lpg": lpg, "lpg_sem": lpg_sem, "ppg": g.get("pieces_per_game"), "ppg_sem": ppg_sem,
             "score": g.get("score_mean"), "score_sem": g.get("score_sem")}
 
 

@@ -55,7 +55,7 @@ def greedy_series(records, cfg):
     fpl_median / fpl_mean (frames per placement), end_holes / end_height / end_bumpiness (mean over games, at game over);
     rot: (4, n) and col: (10, n), percent of placements per rotation state / leftmost column."""
     rows = [{"step": r["step"], **runs.greedy_stats(r, cfg)} for r in records]
-    g = {k: np.array([row[k] for row in rows], float) for k in ("step", "rate", "rate_sem", "lpg", "lpg_sem", "ppg", "score", "score_sem")}
+    g = {k: np.array([row[k] for row in rows], float) for k in ("step", "rate", "rate_sem", "lpg", "lpg_sem", "ppg", "ppg_sem", "score", "score_sem")}
     for key, field in (("fpl_median", "frames_per_placement_median"), ("fpl_mean", "frames_per_placement_mean"),
                        ("end_holes", "end_holes"), ("end_height", "end_height"), ("end_bumpiness", "end_bumpiness")):
         g[key] = np.array([np.nan if r.get(field) is None else r[field] for r in records], float)
@@ -73,8 +73,21 @@ def log_per_game(d, cfg, window):
     return np.where(games > 0, d["lines_cleared"] / np.maximum(games, 1e-9), np.nan)
 
 
+def tied_with_best(g, best):
+    """Which greedy tests cannot be told apart from the best one (pieces per game closer than 2 standard errors of the difference)?
+    -> bool array; the best itself is False. All False if there is no best or its error is unknown."""
+    tied = np.zeros(len(g["step"]), bool)
+    if best is None or np.isnan(g["ppg_sem"][best]):
+        return tied
+    ok = ~np.isnan(g["ppg"]) & ~np.isnan(g["ppg_sem"])
+    near = g["ppg"][best] - g["ppg"] < 2 * np.hypot(g["ppg_sem"], g["ppg_sem"][best])
+    tied[ok & near] = True
+    tied[best] = False
+    return tied
+
+
 def learning_status(steps, rates, last=6):
-    """Is the run still improving? A heuristic on the last `last` greedy tests: fit a straight line to lines per 1000 pieces.
+    """Is the run still improving? A heuristic on the last `last` greedy tests: fit a straight line to the metric (pieces per game).
     Returns (label, slope per 100k steps or None, colour): LEARNING if the slope is clearly up (more than 2 standard errors),
     GETTING WORSE if clearly down, PLATEAU otherwise, TOO EARLY with fewer than 4 tests."""
     ok = ~np.isnan(rates)
@@ -122,8 +135,8 @@ def previous_runs(run_dir, limit=3):
         other_cfg = runs.read_json(runs.path(other, runs.CONFIG)) if os.path.exists(runs.path(other, runs.CONFIG)) else {}
         if len(records) >= 2 and runs.is_placement(other_cfg):
             g = greedy_series(records, other_cfg)
-            if not np.all(np.isnan(g["rate"])):
-                found.append((np.nanmax(g["rate"]), short_name(name), g))
+            if not np.all(np.isnan(g["ppg"])):
+                found.append((np.nanmax(g["ppg"]), short_name(name), g))
     return [(name, g) for _, name, g in sorted(found, key=lambda t: -t[0])[:limit]]
 
 
@@ -155,19 +168,27 @@ def pick_boards(records, best_step, count=8):
     return [{"step": r["step"], **r["end_boards"][-1]} for r in have][-count:]
 
 
-def headline(g, best, best_step, last, cfg, now):
+def headline(g, best, best_step, last, cfg, now, rank=None):
     """The text lines at the top of the page: best model, latest test, learning verdict, progress."""
     num = lambda v, f: "-" if np.isnan(v) else format(v, f)
-    stats = lambda i: f"{num(g['lpg'][i], '.2f')} lines/game  ·  {num(g['ppg'][i], '.1f')} pieces/game  ·  score {num(g['score'][i], '.0f')}"
+    stats = lambda i: (f"{num(g['ppg'][i], '.0f')} ± {num(g['ppg_sem'][i], '.0f')} pieces/game  ·  {num(g['lpg'][i], '.1f')} lines/game"
+                       f"  ·  score {num(g['score'][i], '.0f')}")
     head = {"best": None, "latest": None, "status": None}
     if best is not None:
         latest = len(g["step"]) - 1
-        delta = "  (the best one)" if latest == best else (f"  ({g['lpg'][latest] - g['lpg'][best]:+.2f} lines/game vs best)" if not np.isnan(g["lpg"][latest]) else "")
-        head["best"] = f"BEST MODEL (step {int(best_step):,}):  {stats(best)}"
+        delta = "  (the best one)" if latest == best else (f"  ({g['ppg'][latest] - g['ppg'][best]:+.0f} pieces/game vs best)" if not np.isnan(g["ppg"][latest]) else "")
+        tied = int(tied_with_best(g, best).sum())
+        if rank:  # the final re-test on fresh boards decided
+            top = [c for c in rank["candidates"] if c["chosen"]][0]
+            same = [f"{c['step'] // 1000}k" for c in rank["candidates"] if c["tied"]]
+            head["best"] = (f"BEST MODEL (step {int(best_step):,}, re-tested on {top['games']:,} fresh games):  {top['ppg']:.0f} ± {top['ppg_sem']:.0f} pieces/game  ·  "
+                            f"{num(g['lpg'][best], '.1f')} lines/game" + (f"  ·  tied with {', '.join(same)}: the test cannot separate them" if same else "  ·  clearly ahead of the other candidates"))
+        else:
+            head["best"] = f"{'BEST MODEL' if cfg.get('finished') else 'BEST SO FAR'} (step {int(best_step):,}):  {stats(best)}" + (f"  ·  {tied} other test{'s' * (tied != 1)} within noise of it" if tied else "")
         head["latest"] = f"latest test (step {int(g['step'][latest]):,}):  {stats(latest)}{delta}"
-        label, slope, color = learning_status(g["step"], g["rate"])
+        label, slope, color = learning_status(g["step"], g["ppg"])
         verdict = {"LEARNING": "still improving", "PLATEAU": "no clear trend", "GETTING WORSE": "going down", "TOO EARLY": "fewer than 4 tests"}[label]
-        trend = f"  {slope:+.2f} lines/1000 pieces per 100k steps, last {min(6, int(np.sum(~np.isnan(g['rate']))))} tests" if slope is not None else ""
+        trend = f"  {slope:+.0f} pieces/game per 100k steps, last {min(6, int(np.sum(~np.isnan(g['ppg']))))} tests" if slope is not None else ""
         ago = latest - best
         when = f"best test was {ago} test{'s' * (ago != 1)} ago" if ago else "latest test is the best"
         head["status"] = {"text": f"{label}: {verdict}{trend}  ·  {when}", "color": color}
@@ -181,16 +202,16 @@ def headline(g, best, best_step, last, cfg, now):
     return head
 
 
-def dashboard_data(d, boards=(), greedy=(), cfg=None, others=(), now=None):
+def dashboard_data(d, boards=(), greedy=(), cfg=None, others=(), now=None, rank=None):
     """Everything the page draws, as plain data. `d`: training log; `boards`: game-over boards of training (fallback);
-    `greedy`: records of greedy_eval.jsonl; `cfg`: config.json; `others`: [(name, greedy_series)] of earlier runs."""
+    `greedy`: records of greedy_eval.jsonl; `cfg`: config.json; `others`: [(name, greedy_series)] of earlier runs; `rank`: rank.json (the final re-test)."""
     cfg = cfg or {}
     x = d["step"]
     g = greedy_series(greedy, cfg)
     have = len(g["step"]) > 0
     best_step = (cfg.get("best") or {}).get("step")
-    if best_step is None and have and not np.all(np.isnan(g["rate"])):  # run still going: the best test so far
-        best_step = g["step"][int(np.nanargmax(g["rate"]))]
+    if best_step is None and have and not np.all(np.isnan(g["ppg"])):  # run still going: the best test so far (the longest survival)
+        best_step = g["step"][int(np.nanargmax(g["ppg"]))]
     hit = np.flatnonzero(g["step"] == best_step)
     best = int(hit[0]) if len(hit) else None
     window = (x[1] - x[0]) * cfg.get("n_envs", 64) if len(x) > 1 else np.nan  # pieces per logging window
@@ -204,17 +225,18 @@ def dashboard_data(d, boards=(), greedy=(), cfg=None, others=(), now=None):
         items, kind = [{"step": boards[i]["step"], "board": boards[i]["board"], "score": boards[i].get("score")} for i in picks], "training"
     return clean({
         "generated": time.strftime("%H:%M:%S", time.localtime(now)) if now else time.strftime("%H:%M:%S"),
-        "head": headline(g, best, best_step, {k: v[-1] for k, v in d.items()}, cfg, now),
+        "head": headline(g, best, best_step, {k: v[-1] for k, v in d.items()}, cfg, now, rank),
+        "rank": rank, "tied": tied_with_best(g, best),
         "best_step": best_step,
         "explore_end": cfg["steps"] * cfg.get("eps_decay", 0.5) * (1 - cfg.get("eps_min", 0.01)) if cfg.get("steps") else None,
-        "g": {k: g[k] for k in ("step", "lpg", "lpg_sem", "score", "score_sem", "rate", "rate_sem", "fpl_median", "fpl_mean", "rot", "col",
+        "g": {k: g[k] for k in ("step", "ppg", "ppg_sem", "lpg", "lpg_sem", "score", "score_sem", "rate", "rate_sem", "fpl_median", "fpl_mean", "rot", "col",
                                 "end_holes", "end_height", "end_bumpiness")},
-        "log": {"step": x, "lpg": sm(log_per_game(d, cfg, window)), "score": sm(d["score_mean"]), "rate": sm(d["lines_cleared"] / (window / 1000)),
+        "log": {"step": x, "ppg": sm(d["pieces_per_game"]), "lpg": sm(log_per_game(d, cfg, window)), "score": sm(d["score_mean"]), "rate": sm(d["lines_cleared"] / (window / 1000)),
                 "holes": sm(d["holes"]), "height": sm(d["height"]), "bumpiness": sm(d["bumpiness"]),
                 "terms": {k: sm(d["r_" + k]) for k in terms}, "total": sm(total),
                 "q": sm(d["q_mean"]) if "q_mean" in d else None, "loss": sm(d["loss"]) if "loss" in d else None,
                 "td": sm(d["td_error"]) if "td_error" in d else None},
-        "others": [{"name": n, **{k: og[k][og["step"] <= x.max()] for k in ("step", "lpg", "score", "rate")}} for n, og in others],  # not longer than this run
+        "others": [{"name": n, **{k: og[k][og["step"] <= x.max()] for k in ("step", "ppg", "lpg", "score", "rate")}} for n, og in others],  # not longer than this run
         "boards": {"kind": kind, "items": items,
                    "tests": {r["step"]: r["end_boards"] for r in greedy if r.get("end_boards")}},
     })
@@ -232,7 +254,7 @@ def write_data(run_dir, now=None):
     cfg_file = runs.path(run_dir, runs.CONFIG)
     data = dashboard_data(load(runs.path(run_dir, runs.LOG)), runs.read_jsonl(runs.path(run_dir, runs.BOARDS)),
                           runs.read_jsonl(runs.path(run_dir, runs.GREEDY)), runs.read_json(cfg_file) if os.path.exists(cfg_file) else {},
-                          previous_runs(run_dir), now)
+                          previous_runs(run_dir), now, runs.read_json(runs.path(run_dir, "rank.json")) if os.path.exists(runs.path(run_dir, "rank.json")) else None)
     out = runs.path(run_dir, DATA)
     with open(out + ".tmp", "w") as f:
         f.write("window.TETRIS_DATA = " + json.dumps(data) + ";\n")

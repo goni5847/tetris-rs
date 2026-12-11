@@ -205,6 +205,14 @@ For reference, run 3 `check` (lr 1e-3, target 500, death 1): its best checkpoint
 - **Greedy tests wait for a number of finished games** (`--eval-games` 2000, `--eval-max-steps` 60000; `--eval-steps` is now the minimum length). A fixed length
   gives fewer finished games the longer the model survives, so the test got noisier as the model improved (about 1000 games at 750 pieces per game,
   about 250 at 3000). Now the noise stays about constant; the price is longer tests for strong models. Tests recorded before this change used a fixed length.
+- **Final re-ranking of the best model** (`training/rank.py`, runs at the end of every run: `--rank-top 4 --rank-games 5000`; `make rank RUN=<folder>` for any
+  run): the best of ~20 noisy tests is biased upwards, and every training test uses the same seed, so the winner is partly lucky. At the end the top 4 checkpoints
+  (by their training test) and the final model play the same fresh boards (seed 4242, which neither training nor `make eval` uses) until 5000 games have ended;
+  the longest-surviving becomes `best.keras`. Results with standard errors go to `rank.json`; candidates within 2 standard errors of the difference are marked
+  tied. A first look on `placing-500k` (only 150 games each, so rough): step 500k scored 914 pieces per game in its training test but 776 +- 63 on fresh boards,
+  and 450k, 475k, 500k could not be told apart. That is the size of the bias.
+- **Dashboard:** a pieces-per-game chart with error bars (tests tied with the best get a ring), the verdict LEARNING / PLATEAU now uses pieces per game (lines per 1000 pieces is
+  saturated), and a table of the final re-test.
 - **Next run:** 1M steps with `--eps-decay 0.2` (epsilon at its floor by step 200k instead of 500k). Everything else as in `placing-500k`.
 
 ## Ideas for later runs (one change per run, so the effect can be attributed)
