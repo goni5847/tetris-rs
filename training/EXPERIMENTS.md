@@ -192,6 +192,18 @@ For reference, run 3 `check` (lr 1e-3, target 500, death 1): its best checkpoint
 - **Smoke test only** (6000 steps, 77 s, not a result): the greedy test reached about 1.25 lines per game and 32 lines per 1000 pieces, with about 4 frames per placement.
   No real run has been done yet.
 
+## Placement runs and the evaluation change (2026-12-11)
+
+- **`placing-base`** (100k steps, eps-decay 0.5): greedy 9.2 lines per game, 63 pieces per game, still rising at the end.
+- **`placing-500k`** (500k steps, seed 1, eps-decay 0.5): 351 lines per game, 914 pieces per game, still rising at the end. Far above the best
+  per-frame run (about 2 lines per game). Progress was slow while epsilon was high (1.5 -> 18 lines per game over the first 225k steps) and took off once
+  epsilon reached its 0.01 floor at step 250k (25 -> 351 over the next 250k).
+- **The line rate saturated:** the greedy test's lines per 1000 pieces reached about 384 of a maximum of 400 (a line every 2.5 pieces), so the total
+  lines of a test no longer separates strong models; survival does. `keep_best` now picks the model with the most pieces per game, and the greedy test
+  records `first_death_pieces` (mean pieces until each board's first game over, capped at the test length) and `boards_survived`.
+  Games are still ending often (about 7 per board in a 6000-piece test), so the per-game numbers were not badly cut off. Defaults: `--eval-steps` 12000, `--eval-every` 50000.
+- **Next run:** 1M steps with `--eps-decay 0.2` (epsilon at its floor by step 200k instead of 500k). Everything else as in `placing-500k`.
+
 ## Ideas for later runs (one change per run, so the effect can be attributed)
 
 - **More learning updates per environment step.** The current loop does 1 gradient step per iteration, and one

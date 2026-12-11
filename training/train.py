@@ -49,7 +49,7 @@ def append_row(path, row):
 
 GREEDY_KEYS = ("lines", "pieces", "lines_per_game", "lines_sem", "pieces_per_game", "score_mean", "score_sem", "games_ended",
                "frames_per_placement_median", "frames_per_placement_mean", "rotation_pct", "column_pct",
-               "end_holes", "end_height", "end_bumpiness", "end_boards")
+               "end_holes", "end_height", "end_bumpiness", "first_death_pieces", "boards_survived", "end_boards")
 
 
 def compact(g):
@@ -66,13 +66,19 @@ def greedy_check(model, cfg):
     return {k: r[k] for k in GREEDY_KEYS}
 
 
+def survival(g):
+    """Pieces per finished game; a test with no game over beats any that had one. Mean of the boards' first-death piece counts breaks ties."""
+    return (g["pieces"] / g["games_ended"] if g["games_ended"] else float("inf"), g["first_death_pieces"])
+
+
 def keep_best(model, g, step, best, run_dir):
-    """Keep the model with the most lines cleared in its greedy test as best.keras (every test places the same number of pieces, so it needs no finished games)."""
-    if g["lines"] > best.get("lines", -1):
+    """Keep the model that survives longest in its greedy test as best.keras. Lines cleared no longer separates strong models:
+    they clear a line every ~2.5 pieces (the maximum is 2.5), so the total is capped by the test's length; living longer is what still improves."""
+    if not best or survival(g) > survival(best):
         best.clear()
         best.update(step=step, **compact(g))
         model.save(runs.path(run_dir, runs.BEST))
-        print(f"  new best model: step {step}, {g['lines']} lines in {g['pieces']} pieces", flush=True)
+        print(f"  new best model: step {step}, {g['pieces'] / max(g['games_ended'], 1):.0f} pieces per game, {g['lines']} lines in {g['pieces']} pieces", flush=True)
 
 
 def train(cfg):

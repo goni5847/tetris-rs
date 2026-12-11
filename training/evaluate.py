@@ -33,9 +33,10 @@ def evaluate(model, steps, seed, envs=64, eps=0.0):
     picks = np.zeros(tetris.NUM_PLACEMENTS)
     frames = []  # frames each placement took: turns + sideways moves + the drop
     deaths = lines = 0
+    first_death = np.full(envs, steps)  # pieces a board survived before its first game over; `steps` if it never died (cut off by the test)
     game_scores, game_lines = [], []
     end_stats, end_boards = [], []  # at each game over: (holes, height, bumpiness) of the board; and the last few boards themselves
-    for _ in range(steps):
+    for t in range(steps):
         q = legal_only(np.asarray(model(encode(obs), training=False)), mask)
         a = np.argmax(q, axis=1)
         if eps > 0:
@@ -45,6 +46,7 @@ def evaluate(model, steps, seed, envs=64, eps=0.0):
         picks += np.bincount(a, minlength=tetris.NUM_PLACEMENTS)
         frames.append(info["frames"])
         deaths += int(info["done"].sum())
+        first_death = np.where(info["done"] & (first_death == steps), t + 1, first_death)
         lines += int(info["lines"].sum())
         game_scores += info["episode_score"][info["done"]].tolist()
         game_lines += info["episode_lines"][info["done"]].tolist()
@@ -65,6 +67,9 @@ def evaluate(model, steps, seed, envs=64, eps=0.0):
         # None: no game ended, too few steps. A good agent may never end one, so lines per 1000 pieces is the number to compare.
         "lines_per_game": r(lines / deaths) if deaths else None, "pieces_per_game": r(pieces / deaths) if deaths else None,
         "score_mean": r(np.mean(game_scores)) if game_scores else None, "score_sem": sem(game_scores), "lines_sem": sem(game_lines),
+        # Games that outlast the test are cut off, so the per-game numbers above only count the unlucky ones and understate a strong model.
+        # These two do not: the mean is a lower bound (a surviving board counts as `steps`), and it stops growing only when the test is too short.
+        "first_death_pieces": r(first_death.mean()), "boards_survived": int((first_death == steps).sum()),
         "frames_per_placement_mean": r(frames.mean()), "frames_per_placement_median": r(np.median(frames)),
         "rotation_pct": [r(v) for v in rotation_pct], "column_pct": [r(v) for v in column_pct],
         **dict(zip(("end_holes", "end_height", "end_bumpiness"), [r(v) for v in np.mean(end_stats, axis=0)] if end_stats else [None] * 3)),
